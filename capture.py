@@ -4,7 +4,7 @@
 运行: ./capture.sh   然后 PC 浏览器打开 http://<PI_IP>:5001/
 
 与 app.py 正式运行配置逐项对齐 (存盘对象就是 cap.read() 的原始帧):
-    /dev/video3, 320x240, MJPG, cv2.CAP_V4L2 (失败回退默认后端), BUFFERSIZE=1,
+    摄像头节点自动识别 (camdev.py; 编号会随 USB 重新枚举漂移), 320x240, MJPG, cv2.CAP_V4L2 (失败回退默认后端), BUFFERSIZE=1,
     auto_exposure=3 (自动曝光, 与 app.py 一样不做任何曝光控制)
 存盘图像不做缩放 / 不做裁剪 / 不叠加任何检测框或文字, 与 yolo.py 运行时
 拿到的输入帧同源 (yolo.py 再自己 letterbox 到 128x128, pad 114).
@@ -30,6 +30,8 @@ import cv2
 import numpy as np
 from flask import Flask, Response, jsonify, render_template_string, request, send_file
 
+import camdev
+
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("capture")
 
@@ -42,7 +44,7 @@ PREVIEW_QUALITY = 80         # 只影响浏览器预览流, 与存盘质量无�
 MIN_FREE_MB = 100            # 剩余空间低于该值拒绝采集
 
 CFG = {
-    "cam": 3,
+    "cam": 3,          # 首选 /dev/video3, 打不开时按设备名自动换 (见 camdev.py)
     "width": 320,
     "height": 240,
     "port": 5001,
@@ -58,7 +60,10 @@ CFG = {
 
 # ---------------- V4L2 小工具 ----------------
 def dev_path():
-    return "/dev/video%s" % CFG["cam"]
+    """当前使用的节点: 优先相机已打开的那个, 否则按设备名自动解析."""
+    if cam is not None and getattr(cam, "dev", ""):
+        return cam.dev
+    return camdev.resolve(CFG["cam"])
 
 
 def run_cmd(args, timeout=5):
@@ -199,12 +204,14 @@ def raw_bytes_from(arr, height):
 
 
 class Camera:
-    def __init__(self, cam_id, width, height, save_format):
-        self.cam_id = cam_id
+    def __init__(self, cam_ids, width, height, save_format):
+        # cam_ids: 候选节点列表 (camdev.candidates), 第一个是首选, 打不开就顺次试
+        self.cam_ids = list(cam_ids) or ["/dev/video0"]
+        self.cam_id = self.cam_ids[0]
         self.width = width
         self.height = height
         self.save_format = save_format
-        self.dev = "/dev/video%s" % cam_id
+        self.dev = self.cam_id
         self.cap = None
         self.lock = threading.Lock()
         self.latest_bgr = None
@@ -234,54 +241,67 @@ class Camera:
                 self.cap.release()
             except Exception:
                 pass
-        cap = cv2.VideoCapture(self.cam_id, cv2.CAP_V4L2)
-        if not cap.isOpened():
-            cap = cv2.VideoCapture(self.cam_id)
-        if not cap.isOpened():
-            self.opened = False
+        self.cap = None
+        # 存在的节点优先 (设备号漂移/热插拔时, 别在废弃编号上白等)
+        for dev in sorted(self.cam_ids, key=lambda d: not os.path.exists(d)):
+            cap = cv2.VideoCapture(dev, cv2.CAP_V4L2)
+            if not cap.isOpened():
+                cap = cv2.VideoCapture(dev)
+            if not cap.isOpened():
+                cap.release()
+                continue
+            self.opened = True
+            self.dev = dev
+            self.cam_id = dev
+            try:
+                cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+                cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
+                cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
+                cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+                if self.save_format == "raw":
+                    cap.set(cv2.CAP_PROP_CONVERT_RGB, 0)   # 不做解码, 直接拿 MJPG 字节
+            except Exception as e:
+                log.warning("摄像头参数设置失败: %s", e)
+            w = cap.get(cv2.CAP_PROP_FRAME_WIDTH)
+            h = cap.get(cv2.CAP_PROP_FRAME_HEIGHT)
+            self.negotiated_fps = cap.get(cv2.CAP_PROP_FPS)
+            recovering = self._logged_error is not None
+            self.holder = []
+            self.last_error = ""
+            self._logged_error = None
+            self._retry_wait = 1.0
             self.cap = cap
-            holders = device_holders(self.dev)
-            self.holder = holders
-            if holders:
-                self.last_error = ("摄像头被占用: %s 正被 %s 占用; %s"
-                                   % (self.dev, holders_text(holders), STOP_HINT))
+            if recovering:
+                log.info("摄像头已恢复: %s %sx%s @%s fps (重新协商)",
+                         self.dev, w, h, self.negotiated_fps)
             else:
-                self.last_error = "无法打开 %s: %s" % (self.dev, describe_device(self.dev))
-            if self.last_error != self._logged_error:      # 同样的原因只报一次, 避免刷屏
-                self._logged_error = self.last_error
-                log.error("摄像头打开失败: %s", self.last_error)
-            else:
-                log.debug("摄像头打开失败(原因未变): %s", self.last_error)
+                log.info("摄像头打开: %s %sx%s @%s fps | MJPG | 存盘=%s",
+                         self.dev, w, h, self.negotiated_fps, self.save_format)
+            if not self._logged_fps_note:
+                self._logged_fps_note = True
+                log.info("设备协商帧率由 UVC 固件决定 (320x240 MJPG 只有 120fps 一档),"
+                         " 与 app.py 线上运行一致, 不影响采集")
             return
-        try:
-            cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
-            cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
-            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
-            cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-            if self.save_format == "raw":
-                cap.set(cv2.CAP_PROP_CONVERT_RGB, 0)   # 不做解码, 直接拿 MJPG 字节
-        except Exception as e:
-            log.warning("摄像头参数设置失败: %s", e)
-        w = cap.get(cv2.CAP_PROP_FRAME_WIDTH)
-        h = cap.get(cv2.CAP_PROP_FRAME_HEIGHT)
-        self.negotiated_fps = cap.get(cv2.CAP_PROP_FPS)
-        recovering = self._logged_error is not None
-        self.opened = True
-        self.holder = []
-        self.last_error = ""
-        self._logged_error = None
-        self._retry_wait = 1.0
-        self.cap = cap
-        if recovering:
-            log.info("摄像头已恢复: %s %sx%s @%s fps (重新协商)",
-                     self.dev, w, h, self.negotiated_fps)
+        self._report_open_failure()
+
+    def _report_open_failure(self):
+        """所有候选都打不开: 逐节点给出人话诊断 (设备不存在 / 被占用 / 是元数据节点)."""
+        self.opened = False
+        parts, holders = [], []
+        for dev in self.cam_ids:
+            held = device_holders(dev) if os.path.exists(dev) else []
+            if held:
+                parts.append("%s 被 %s 占用" % (dev, holders_text(held)))
+                holders = holders or held
+            else:
+                parts.append("%s: %s" % (dev, describe_device(dev)))
+        self.holder = holders
+        self.last_error = "; ".join(parts) + (("; " + STOP_HINT) if holders else "")
+        if self.last_error != self._logged_error:      # 同样的原因只报一次, 避免刷屏
+            self._logged_error = self.last_error
+            log.error("摄像头打开失败: %s", self.last_error)
         else:
-            log.info("摄像头打开: %s %sx%s @%s fps | MJPG | 存盘=%s",
-                     self.dev, w, h, self.negotiated_fps, self.save_format)
-        if not self._logged_fps_note:
-            self._logged_fps_note = True
-            log.info("设备协商帧率由 UVC 固件决定 (320x240 MJPG 只有 120fps 一档),"
-                     " 与 app.py 线上运行一致, 不影响采集")
+            log.debug("摄像头打开失败(原因未变): %s", self.last_error)
 
     def _loop(self):
         fail = 0
@@ -306,6 +326,9 @@ class Camera:
                 time.sleep(0.05)
                 continue
             fail = 0
+            if self.cam_ids[0] != self.cam_id:     # 读帧成功的节点固定为首选
+                self.cam_ids.remove(self.cam_id)
+                self.cam_ids.insert(0, self.cam_id)
             raw = None
             bgr = None
             if self.save_format == "raw":
@@ -774,7 +797,8 @@ def download():
 
 def parse_args():
     p = argparse.ArgumentParser(description="cam_demo 数据集采集 (与线上推理同参)")
-    p.add_argument("--cam", type=int, default=3)
+    p.add_argument("--cam", type=int, default=3,
+                   help="首选设备号 (不存在时自动按设备名找 USB 摄像头)")
     p.add_argument("--width", type=int, default=320)
     p.add_argument("--height", type=int, default=240)
     p.add_argument("--port", type=int, default=5001)
@@ -816,7 +840,7 @@ def main():
                     dev, holders_text(holders), STOP_HINT)
     set_auto_exposure(dev)
     log.info("相机控制项: %s", get_ctrls(dev))
-    cam = Camera(a.cam, a.width, a.height, a.save_format)
+    cam = Camera(camdev.candidates(a.cam), a.width, a.height, a.save_format)
     for _ in range(200):                      # 最多等 10s 出第一帧
         if cam.latest_bgr is not None:
             break
@@ -824,7 +848,7 @@ def main():
             break
         time.sleep(0.05)
     if cam.latest_bgr is None and cam.opened:
-        log.warning("10s 内未读到帧, 请检查设备号/占用/权限")
+        log.warning("10s 内未读到帧, 请检查设备号/占用/权限 (节点: %s)", cam.dev)
     if not cam.opened:
         log.warning("页面仍可正常打开 (http://<PI_IP>:%d/), 但采集前必须先释放摄像头",
                     CFG["port"])

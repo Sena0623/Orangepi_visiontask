@@ -15,6 +15,7 @@ import cv2
 import numpy as np
 from flask import Flask, Response, jsonify, render_template_string
 
+import camdev
 import detector
 import yolo
 
@@ -25,7 +26,8 @@ app = Flask(__name__)
 
 # ---------------- 可调参数 (命令行覆盖) ----------------
 CFG = {
-    "cam": 3,          # /dev/video3, 对应 v4l2 USB 2.0 Camera
+    "cam": 3,          # 首选 /dev/video3; 编号会随 USB 重新枚举漂移,
+                       # 打不开时按设备名自动换节点 (见 camdev.py)
     "width": 320,      # 与 MaixCAM 一致, detector 的 Hough 参数按 320x240 调好
     "height": 240,
     "fps": 20,
@@ -55,8 +57,10 @@ def frame_processor(frame):
 
 
 class Camera:
-    def __init__(self, cam_id, width, height, fps):
-        self.cam_id = cam_id
+    def __init__(self, cam_ids, width, height, fps):
+        # cam_ids: 候选节点列表 (camdev.candidates), 第一个是首选, 打不开就顺次试
+        self.cam_ids = list(cam_ids) or ["/dev/video0"]
+        self.cam_id = self.cam_ids[0]
         self.width = width
         self.height = height
         self.fps = fps
@@ -73,36 +77,53 @@ class Camera:
         self.thread = threading.Thread(target=self._loop, daemon=True)
         self.thread.start()
 
+    def _try_open(self, dev):
+        """打开一个节点并设好参数; 打不开返回 None."""
+        cap = cv2.VideoCapture(dev, cv2.CAP_V4L2)
+        if not cap.isOpened():
+            cap.release()
+            cap = cv2.VideoCapture(dev)
+        if not cap.isOpened():
+            cap.release()
+            return None
+        try:
+            # 优先 V4L2 后端, MJPG 直通降低 CPU 和延迟
+            cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+        except Exception as e:
+            log.warning("FOURCC MJPG 设置失败: %s", e)
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
+        cap.set(cv2.CAP_PROP_FPS, self.fps)
+        # 缩短缓冲, 降低延迟
+        try:
+            cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        except Exception:
+            pass
+        return cap
+
     def _open(self):
         if self.cap is not None:
             try:
                 self.cap.release()
             except Exception:
                 pass
-        # 优先 V4L2 后端, MJPG 直通降低 CPU 和延迟
-        cap = cv2.VideoCapture(self.cam_id, cv2.CAP_V4L2)
-        if not cap.isOpened():
-            cap = cv2.VideoCapture(self.cam_id)
-        if cap.isOpened():
-            try:
-                cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
-            except Exception as e:
-                log.warning("FOURCC MJPG 设置失败: %s", e)
-            cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
-            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
-            cap.set(cv2.CAP_PROP_FPS, self.fps)
-            # 缩短缓冲, 降低延迟
-            try:
-                cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-            except Exception:
-                pass
+        # 存在的节点优先 (设备号漂移/热插拔时, 别在废弃编号上白等)
+        for dev in sorted(self.cam_ids, key=lambda d: not os.path.exists(d)):
+            cap = self._try_open(dev)
+            if cap is None:
+                continue
+            self.cap = cap
+            if dev != self.cam_id:
+                log.info("%s 打不开, 自动换用 %s", self.cam_id, dev)
+            self.cam_id = dev
             w = cap.get(cv2.CAP_PROP_FRAME_WIDTH)
             h = cap.get(cv2.CAP_PROP_FRAME_HEIGHT)
             f = cap.get(cv2.CAP_PROP_FPS)
             log.info("摄像头打开: id=%s %sx%s @%s fps", self.cam_id, w, h, f)
-        else:
-            log.error("摄像头打开失败: id=%s", self.cam_id)
-        self.cap = cap
+            return
+        log.error("摄像头打开失败: 已尝试 %s; 可用节点: %s",
+                  ", ".join(self.cam_ids), camdev.describe())
+        self.cap = None
 
     def _loop(self):
         fail = 0
@@ -123,6 +144,9 @@ class Camera:
                 time.sleep(0.05)
                 continue
             fail = 0
+            if self.cam_ids[0] != self.cam_id:      # 读帧成功的节点固定为首选
+                self.cam_ids.remove(self.cam_id)
+                self.cam_ids.insert(0, self.cam_id)
             try:
                 frame = frame_processor(frame)
             except Exception as e:
@@ -339,7 +363,8 @@ def health():
     p = proc.stats() if proc else empty
     y = yolo_proc.stats() if yolo_proc else empty
     return jsonify(ok=opened and has_frame, cam_opened=opened, has_frame=has_frame,
-                   cam_id=CFG["cam"], width=CFG["width"], height=CFG["height"],
+                   cam_id=CFG["cam"], cam_node=cam.cam_id if cam else None,
+                   width=CFG["width"], height=CFG["height"],
                    target_fps=CFG["fps"], measured_fps=round(cam.measured_fps, 1) if cam else 0,
                    reconnects=cam.reconnects if cam else 0,
                    views=",".join(sorted(VIEWS)),
@@ -411,7 +436,8 @@ def yolo_feed():
 
 def parse_args():
     p = argparse.ArgumentParser(description="cam_demo 局域网图传")
-    p.add_argument("--cam", type=int, default=3)
+    p.add_argument("--cam", type=int, default=3,
+                   help="首选设备号 (不存在时自动按设备名找 USB 摄像头)")
     p.add_argument("--width", type=int, default=320)
     p.add_argument("--height", type=int, default=240)
     p.add_argument("--fps", type=int, default=20)
@@ -434,14 +460,16 @@ def main():
     cv2.setNumThreads(OPENCV_THREADS)
     log.info("OpenCV 线程数: %d, YOLO->CPU%s, Hough->CPU%s",
              OPENCV_THREADS, sorted(CPU_YOLO), sorted(CPU_HOUGH))
-    cam = Camera(a.cam, a.width, a.height, a.fps)
+    cam_ids = camdev.candidates(a.cam)
+    cam = Camera(cam_ids, a.width, a.height, a.fps)
     # 等一帧, 提前暴露摄像头问题
     for _ in range(100):
         if cam.latest is not None:
             break
         time.sleep(0.05)
     if cam.latest is None:
-        log.warning("10s 内未读到帧, 请检查 /dev/video%s 是否被占用或设备号不对", a.cam)
+        log.warning("10s 内未读到帧, 请检查 %s 是否被占用或设备号不对 (可用节点: %s)",
+                    cam.cam_id, camdev.describe())
     # 先启动 YOLO 视图: 让 OpenCV 线程池建在 CPU_YOLO 上, 再起 Hough 视图
     if view_enabled("yolo"):
         yolo_proc = ViewProcessor(cam, "yolo", make_yolo_render, CFG["yolo_fps"],
