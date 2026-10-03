@@ -31,7 +31,7 @@ CFG = {
     "width": 320,      # 与 MaixCAM 一致, detector 的 Hough 参数按 320x240 调好
     "height": 240,
     "fps": 20,
-    "yolo_fps": 15,    # YOLO 视图目标帧率 (cv2.dnn 实测约 36-52ms/帧)
+    "yolo_fps": 4,     # RK3566 上 320x320 YOLO 推理约 150-250ms/帧
     "jpeg_quality": 80,
     "port": 5000,
     "host": "0.0.0.0",
@@ -39,7 +39,7 @@ CFG = {
 }
 
 # ---------------- CPU 划分 ----------------
-# 实测 (YOLO 视图 15fps + Hough 视图 20fps 同时跑):
+# 实测 (YOLO 视图约 4fps + Hough 视图 20fps 同时跑):
 #   默认 4 线程不绑核      -> YOLO 14.0 fps, p95 96 ms
 #   2 线程 + YOLO{0,1} Hough{2,3} -> YOLO 14.9 fps, p95 67 ms (采用)
 #   1 线程 + 绑核          -> YOLO 12.9 fps
