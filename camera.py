@@ -1,0 +1,183 @@
+"""固定物理端口摄像头：只缓存最新帧，不自动换设备。"""
+import logging
+import os
+import threading
+import time
+
+import cv2
+
+log = logging.getLogger("camera")
+
+
+class CameraError(RuntimeError):
+    pass
+
+
+class CameraSession:
+    def __init__(self, name, purpose, device, settings):
+        self.name = name
+        self.purpose = purpose
+        self.device = device
+        self.width = settings["width"]
+        self.height = settings["height"]
+        self.requested_fps = settings["capture_fps"]
+
+        self.cap = None
+        self.thread = None
+        self.running = False
+        self.lock = threading.Lock()
+        self.latest = None
+        self.frame_id = 0
+        self.frame_count = 0
+        self.last_fps_time = time.monotonic()
+        self.capture_fps = 0.0
+        self.negotiated_fps = 0.0
+        self.negotiated_width = 0.0
+        self.negotiated_height = 0.0
+        self.reconnects = 0
+        self.error = ""
+
+    def start(self):
+        if self.running:
+            return
+        self._open_or_raise()
+        self.running = True
+        self.thread = threading.Thread(
+            target=self._read_loop,
+            name=self.name + "-camera",
+            daemon=True,
+        )
+        self.thread.start()
+
+    def _open_or_raise(self):
+        if not os.path.exists(self.device):
+            self.error = "固定物理端口路径不存在: " + self.device
+            raise CameraError(self.error)
+
+        cap = cv2.VideoCapture(self.device, cv2.CAP_V4L2)
+        if not cap.isOpened():
+            cap.release()
+            self.error = "固定物理端口无法打开，可能被占用: " + self.device
+            raise CameraError(self.error)
+
+        cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
+        cap.set(cv2.CAP_PROP_FPS, self.requested_fps)
+        try:
+            cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        except Exception:
+            pass
+
+        self.cap = cap
+        self.negotiated_width = cap.get(cv2.CAP_PROP_FRAME_WIDTH)
+        self.negotiated_height = cap.get(cv2.CAP_PROP_FRAME_HEIGHT)
+        self.negotiated_fps = cap.get(cv2.CAP_PROP_FPS)
+        self.error = ""
+        log.info(
+            "[%s] %s -> %s, 协商 %sx%s@%.1f FPS，请求 %d FPS",
+            self.name,
+            self.purpose,
+            self.device,
+            self.negotiated_width,
+            self.negotiated_height,
+            self.negotiated_fps,
+            self.requested_fps,
+        )
+
+    def _release(self):
+        cap = self.cap
+        self.cap = None
+        if cap is not None:
+            try:
+                cap.release()
+            except Exception:
+                pass
+
+    def _read_loop(self):
+        failed_reads = 0
+        while self.running:
+            cap = self.cap
+            if cap is None or not cap.isOpened():
+                try:
+                    self._open_or_raise()
+                except CameraError as exc:
+                    self.error = str(exc)
+                    self.reconnects += 1
+                    time.sleep(1.0)
+                continue
+
+            ok, frame = cap.read()
+            if not ok or frame is None:
+                failed_reads += 1
+                if failed_reads >= 30:
+                    log.warning("[%s] 连续读帧失败，重连固定物理端口", self.name)
+                    self._release()
+                    self.reconnects += 1
+                    failed_reads = 0
+                time.sleep(0.01)
+                continue
+
+            failed_reads = 0
+            with self.lock:
+                self.latest = frame
+                self.frame_id += 1
+                self.frame_count += 1
+                now = time.monotonic()
+                elapsed = now - self.last_fps_time
+                if elapsed >= 2.0:
+                    self.capture_fps = self.frame_count / elapsed
+                    self.frame_count = 0
+                    self.last_fps_time = now
+
+    def wait_for_frame(self, timeout=5.0):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            with self.lock:
+                if self.latest is not None:
+                    return True
+            time.sleep(0.05)
+        return False
+
+    def get_frame(self):
+        with self.lock:
+            if self.latest is None:
+                return -1, None
+            return self.frame_id, self.latest.copy()
+
+    def get_jpeg(self, quality):
+        _, frame = self.get_frame()
+        if frame is None:
+            return None
+        ok, buffer = cv2.imencode(
+            ".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, quality]
+        )
+        return buffer.tobytes() if ok else None
+
+    def status(self):
+        with self.lock:
+            has_frame = self.latest is not None
+        return {
+            "name": self.name,
+            "purpose": self.purpose,
+            "device": self.device,
+            "resolved_device": os.path.realpath(self.device),
+            "opened": bool(self.cap and self.cap.isOpened()),
+            "has_frame": has_frame,
+            "requested_capture_fps": self.requested_fps,
+            "negotiated_fps": round(self.negotiated_fps, 1),
+            "capture_fps": round(self.capture_fps, 1),
+            "resolution": [int(self.negotiated_width), int(self.negotiated_height)],
+            "reconnects": self.reconnects,
+            "error": self.error,
+        }
+
+    def stop(self):
+        self.running = False
+        self._release()
+        if self.thread and self.thread.is_alive():
+            self.thread.join(timeout=2.0)
+        self.thread = None
+        with self.lock:
+            self.latest = None
+            self.frame_id = 0

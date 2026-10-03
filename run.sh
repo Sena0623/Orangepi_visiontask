@@ -1,6 +1,5 @@
 #!/bin/bash
-# Start both fixed physical-port camera pipelines.
-# xhci-hcd.7.auto -> ring/Hough/YOLO; fd880000.usb -> QR.
-# pkill -TERM -f '[.]venv/bin/python dual_app[.]py'
+# Single entry: only the current state camera is opened.
+# pkill -TERM -f '[.]venv/bin/python main[.]py'
 cd "$(dirname "$0")"
-exec .venv/bin/python dual_app.py "$@"
+exec .venv/bin/python main.py "$@"

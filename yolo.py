@@ -1,12 +1,13 @@
 """YOLO26n ONNX 推理 (纯 cv2.dnn, 不需要 onnxruntime/torch/onnx).
 
 模型契约 (已用 onnx 解析 + cv2.dnn 实测确认):
-    Ultralytics YOLO26n detect, 3 类, 输入固定 1x3x320x320;
+    Ultralytics YOLO26n detect, 3 类, 输入固定 1x3x128x128;
     output0 = 1x7x2100, 转置成 (2100, 7) 后:
         前 4 列 = cx, cy, w, h (单位是 320px 输入图的像素)
         后 3 列 = 已过 sigmoid 的类别概率
     end2end=False -> 需要自己做置信度阈值 + NMS.
-注意: 模型输入为 320x320; 摄像头 320x240 帧先保持比例缩放并在上下各填充 40px，得到 320x320.
+注意: 模型固定输入为 320x320, 必须先 letterbox 到 320x320,
+输入原帧先等比缩放并填充到 320x320。
 
 单独自测 (不需要摄像头):
     .venv/bin/python yolo.py                # 合成帧
@@ -18,12 +19,13 @@ import time
 
 import cv2
 import numpy as np
+from system_config import MODEL_PATH
 
 log = logging.getLogger("yolo")
 
 # ---------------- 可调参数 ----------------
-MODEL_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "model", "best.onnx")
-INPUT_SIZE = 320                  # 与训练导出模型一致, 不要改
+
+INPUT_SIZE = 320                  # 当前模型固定输入尺寸, 不要改
 CLASS_NAMES = ("1", "2", "3")     # 与模型 metadata 的 names 一致
 CONF_THRES = 0.25
 IOU_THRES = 0.45
@@ -85,7 +87,7 @@ class Yolo:
         keep = confs > CONF_THRES
         if not keep.any():
             return []
-        boxes = pred[keep, :4]                    # cx, cy, w, h (320px 输入图单位)
+        boxes = pred[keep, :4]                    # cx, cy, w, h (128px 输入图单位)
         confs, cls_ids = confs[keep], cls_ids[keep]
 
         # 去掉 letterbox 影响, 映射回原帧像素
@@ -196,17 +198,20 @@ def main():
             "大图框超出边界: %s" % ((x1, y1, x2, y2),)
 
     print("模型       : %s" % model.model_path)
-    print("输入尺寸   : %sx%s -> %dx%d (letterbox, 320x240 时上下各填充 40px)" % (w, h, INPUT_SIZE, INPUT_SIZE))
+    print("输入尺寸   : %sx%s -> %dx%d (letterbox)" % (w, h, INPUT_SIZE, INPUT_SIZE))
     print("画布       : %s %s" % (canvas.shape, canvas.dtype))
     print("检出数     : %d %s" % (len(dets), [(CLASS_NAMES[c], round(cf, 2))
                                               for _, _, _, _, cf, c in dets[:5]]))
     print("平均耗时   : %.1f ms (%.1f fps, 含 letterbox+推理+NMS+画框)"
           % (avg_ms, 1000.0 / max(avg_ms, 0.001)))
-    print("性能判定   : %s (RK3566 目标 < 300 ms)" % ("达标" if avg_ms < 300 else "偏慢"))
-    assert avg_ms < 400, "推理太慢: %.1f ms" % avg_ms
+    print("性能判定   : %s (目标 < 80 ms)" % ("达标" if avg_ms < 80 else "偏慢"))
+    assert avg_ms < 120, "推理太慢: %.1f ms" % avg_ms
     cv2.imwrite(args.out, canvas)
     print("结果图已保存: %s" % args.out)
 
 
 if __name__ == "__main__":
     main()
+
+
+
