@@ -14,9 +14,7 @@ from stm32_serial import close_uart, uart
 
 log = logging.getLogger("color_pipeline")
 
-TASK1_TARGET_CENTER = (154, 117)
-TASK1_MM_PER_PIXEL = 98.0 / 112.0
-TASK1_LOCK_RADIUS = 15
+COLOR_MM_PER_PIXEL = 98.0 / 112.0
 
 
 def openmv_lab_to_opencv_bounds(threshold):
@@ -181,28 +179,35 @@ class ColorPipeline:
                 objects.append(selected)
         return objects
 
-    def _send_task1_result(self, objects):
+    def _send_task1_result(self, objects, frame_shape):
         stable_objects = [item for item in objects if item["stable"]]
         if not stable_objects:
             return
 
-        target_x, target_y = TASK1_TARGET_CENTER
+        frame_height, frame_width = frame_shape[:2]
+        base_width, base_height = runtime_config.VISION_BASE_SIZE
+        target_x, target_y = runtime_config.VISION_TARGET_CENTER
+
+        def base_center(item):
+            center_x, center_y = item["center"]
+            return (
+                center_x * base_width / float(frame_width),
+                center_y * base_height / float(frame_height),
+            )
+
         item = min(
             stable_objects,
             key=lambda value: (
-                (value["center"][0] - target_x) ** 2
-                + (value["center"][1] - target_y) ** 2
+                (base_center(value)[0] - target_x) ** 2
+                + (base_center(value)[1] - target_y) ** 2
             ),
         )
         color_id = int(item["color_index"]) + 1
-        center_x, center_y = item["center"]
-        dx = center_x - target_x
-        dy = center_y - target_y
-        if dx * dx + dy * dy <= TASK1_LOCK_RADIUS ** 2:
-            x_mm, y_mm = 0, 0
-        else:
-            x_mm = round(dx * TASK1_MM_PER_PIXEL)
-            y_mm = round(-dy * TASK1_MM_PER_PIXEL)
+        base_x, base_y = base_center(item)
+        dx = base_x - target_x
+        dy = base_y - target_y
+        x_mm = round(dx * COLOR_MM_PER_PIXEL)
+        y_mm = round(-dy * COLOR_MM_PER_PIXEL)
 
         try:
             uart(color_id, x_mm, y_mm)
@@ -218,7 +223,32 @@ class ColorPipeline:
         canvas = frame.copy()
         objects = self._detect(frame)
         self.objects = objects
-        self._send_task1_result(objects)
+        self._send_task1_result(objects, frame.shape)
+
+        base_width, base_height = runtime_config.VISION_BASE_SIZE
+        target_x, target_y = runtime_config.VISION_TARGET_CENTER
+        frame_height, frame_width = frame.shape[:2]
+        guide_center = (
+            int(round(target_x * frame_width / float(base_width))),
+            int(round(target_y * frame_height / float(base_height))),
+        )
+        guide_radius = max(
+            1,
+            int(round(
+                runtime_config.STABILITY_TOLERANCE
+                * min(
+                    frame_width / float(base_width),
+                    frame_height / float(base_height),
+                )
+            )),
+        )
+        guide_color = (0, 255, 255)
+        cv2.circle(canvas, guide_center, guide_radius, guide_color, 1)
+        cv2.drawMarker(
+            canvas, guide_center, guide_color,
+            cv2.MARKER_CROSS, 10, 1, cv2.LINE_AA,
+        )
+
         for item in objects:
             x, y, width, height = item["rect"]
             cx, cy = item["center"]

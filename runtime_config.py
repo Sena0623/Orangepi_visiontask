@@ -5,6 +5,13 @@ STATE_QR = 0x02
 STATE_COLOR = 0x03
 DEFAULT_STATE = STATE_RING
 
+# Shared vision coordinate system. Camera-specific coordinates are normalized
+# back to this base resolution before calculating STM32 offsets.
+VISION_BASE_SIZE = (320, 240)
+VISION_TARGET_CENTER = (154, 117)
+RING_NUMBER_STABLE_FRAMES = 5
+RING_NUMBER_STABLE_TOLERANCE = 50
+
 RING_RUNTIME = {
     "width": 640,
     "height": 480,
