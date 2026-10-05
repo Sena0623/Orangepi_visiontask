@@ -5,6 +5,7 @@ import threading
 import time
 
 import cv2
+import numpy as np
 
 log = logging.getLogger("camera")
 
@@ -14,13 +15,18 @@ class CameraError(RuntimeError):
 
 
 class CameraSession:
-    def __init__(self, name, purpose, device, settings):
+    def __init__(self, name, purpose, device, settings, calibration=None):
         self.name = name
         self.purpose = purpose
         self.device = device
         self.width = settings["width"]
         self.height = settings["height"]
+        self.capture_width = settings.get("capture_width", self.width)
+        self.capture_height = settings.get("capture_height", self.height)
         self.requested_fps = settings["capture_fps"]
+        self.calibration = calibration
+        self.undistort_maps = None
+        self.undistort_input_size = None
 
         self.cap = None
         self.thread = None
@@ -61,8 +67,8 @@ class CameraSession:
             raise CameraError(self.error)
 
         cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
-        cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
-        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.capture_width)
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.capture_height)
         cap.set(cv2.CAP_PROP_FPS, self.requested_fps)
         try:
             cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
@@ -94,6 +100,65 @@ class CameraSession:
             except Exception:
                 pass
 
+    def _prepare_undistort(self, frame):
+        if self.calibration is None:
+            return
+
+        input_height, input_width = frame.shape[:2]
+        input_size = (input_width, input_height)
+        output_size = (self.width, self.height)
+        if (
+            self.undistort_maps is not None
+            and self.undistort_input_size == input_size
+            and self.undistort_maps[0].shape[:2] == (self.height, self.width)
+        ):
+            return
+
+        source_width, source_height = self.calibration["image_size"]
+        if input_size != (source_width, source_height):
+            log.warning(
+                "[%s] input size %sx%s differs from calibration size %sx%s; "
+                "intrinsics are not scaled",
+                self.name,
+                input_width,
+                input_height,
+                source_width,
+                source_height,
+            )
+
+        camera_matrix = np.array(
+            self.calibration["camera_matrix"], dtype=np.float64
+        )
+        output_camera_matrix = camera_matrix.copy()
+        move_x, move_y = self.calibration["move_xy"]
+        output_camera_matrix[0, 2] += move_x
+        output_camera_matrix[1, 2] += move_y
+        dist_coeffs = np.array(
+            self.calibration["dist_coeffs"], dtype=np.float64
+        )
+
+        map_x, map_y = cv2.initUndistortRectifyMap(
+            camera_matrix,
+            dist_coeffs,
+            None,
+            output_camera_matrix,
+            output_size,
+            cv2.CV_32FC1,
+        )
+        self.undistort_maps = (map_x, map_y)
+        self.undistort_input_size = input_size
+        log.info(
+            "[%s] undistort: capture=%sx%s, output=%sx%s, move_xy=(%s,%s), "
+            "intrinsics not scaled",
+            self.name,
+            input_width,
+            input_height,
+            self.width,
+            self.height,
+            move_x,
+            move_y,
+        )
+
     def _read_loop(self):
         failed_reads = 0
         while self.running:
@@ -119,6 +184,16 @@ class CameraSession:
                 continue
 
             failed_reads = 0
+            if self.calibration is not None:
+                self._prepare_undistort(frame)
+                map_x, map_y = self.undistort_maps
+                frame = cv2.remap(
+                    frame, map_x, map_y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT
+                )
+            if frame.shape[1] != self.width or frame.shape[0] != self.height:
+                frame = cv2.resize(
+                    frame, (self.width, self.height), interpolation=cv2.INTER_AREA
+                )
             with self.lock:
                 self.latest = frame
                 self.frame_id += 1
@@ -167,9 +242,11 @@ class CameraSession:
             "requested_capture_fps": self.requested_fps,
             "negotiated_fps": round(self.negotiated_fps, 1),
             "capture_fps": round(self.capture_fps, 1),
-            "resolution": [int(self.negotiated_width), int(self.negotiated_height)],
+            "capture_resolution": [int(self.negotiated_width), int(self.negotiated_height)],
+            "output_resolution": [self.width, self.height],
             "reconnects": self.reconnects,
             "error": self.error,
+            "undistort": self.calibration is not None,
         }
 
     def stop(self):
@@ -181,3 +258,10 @@ class CameraSession:
         with self.lock:
             self.latest = None
             self.frame_id = 0
+
+
+
+
+
+
+

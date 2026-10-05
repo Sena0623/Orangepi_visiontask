@@ -5,6 +5,7 @@ import threading
 import runtime_config
 from qr_pipeline import QRPipeline
 from ring_pipeline import RingPipeline
+from color_pipeline import ColorPipeline
 
 log = logging.getLogger("state_machine")
 
@@ -27,7 +28,7 @@ class StateController:
             log.exception("默认状态启动失败")
 
     def set_state(self, state):
-        if state not in (runtime_config.STATE_RING, runtime_config.STATE_QR):
+        if state not in (runtime_config.STATE_RING, runtime_config.STATE_QR, runtime_config.STATE_COLOR):
             raise StateError("不支持的状态：0x%02X" % state)
 
         with self._lock:
@@ -54,6 +55,8 @@ class StateController:
             return RingPipeline()
         if state == runtime_config.STATE_QR:
             return QRPipeline()
+        if state == runtime_config.STATE_COLOR:
+            return ColorPipeline()
         raise StateError("不支持的状态：0x%02X" % state)
 
     def _stop_active(self):
@@ -85,8 +88,10 @@ class StateController:
         return {
             "state": "0x%02X" % state,
             "state_code": state,
-            "state_name": "ring" if state == runtime_config.STATE_RING else "qr",
+            "state_name": {runtime_config.STATE_RING: "ring", runtime_config.STATE_QR: "qr", runtime_config.STATE_COLOR: "color"}.get(state, "unknown"),
             "active": pipeline is not None,
             "error": error,
             "pipeline": pipeline.status() if pipeline else {},
         }
+
+

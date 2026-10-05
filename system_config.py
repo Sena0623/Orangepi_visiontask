@@ -21,3 +21,5 @@ OPENCV_THREADS = 2
 RING_YOLO_CPU = {0, 1}
 RING_HOUGH_CPU = {2, 3}
 QR_CPU = {0, 1, 2, 3}
+
+COLOR_CPU = {0, 1, 2, 3}

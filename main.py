@@ -43,6 +43,8 @@ img{width:100%;max-width:960px;border:2px solid #555;display:block}.status{white
 {% elif state_code == 2 %}
 <h3>二维码识别画面</h3><img src="/qr/video_feed">
 <div id="qr-result" class="status">正在读取识别结果...</div>
+{% elif state_code == 3 %}
+<h3>六色圆形物块识别画面</h3><img src="/color/video_feed">
 {% else %}
 <div class="status error">当前状态未启动：{{ error }}</div>
 {% endif %}
@@ -88,9 +90,12 @@ def index():
     if state_code == runtime_config.STATE_RING:
         title = "原有圆环检测状态"
         device = pipeline.get("camera", {}).get("device", system_config.RING_CAMERA_DEVICE)
-    else:
+    elif state_code == runtime_config.STATE_QR:
         title = "二维码识别状态"
         device = pipeline.get("camera", {}).get("device", system_config.QR_CAMERA_DEVICE)
+    else:
+        title = "六色圆形物块识别状态"
+        device = pipeline.get("camera", {}).get("device", system_config.RING_CAMERA_DEVICE)
     return render_template_string(
         INDEX_HTML,
         title=title,
@@ -176,6 +181,24 @@ def qr_result():
     return jsonify(controller.get_pipeline().result_json())
 
 
+@app.route("/color/video_feed")
+def color_video_feed():
+    if not controller.is_active(runtime_config.STATE_COLOR):
+        return inactive_response(runtime_config.STATE_COLOR)
+    pipeline = controller.get_pipeline()
+    return Response(mjpeg_stream(pipeline.main_jpeg, runtime_config.COLOR_RUNTIME["stream_fps"]), mimetype="multipart/x-mixed-replace; boundary=frame")
+
+
+@app.route("/color/snapshot")
+def color_snapshot():
+    if not controller.is_active(runtime_config.STATE_COLOR):
+        return inactive_response(runtime_config.STATE_COLOR)
+    jpeg = controller.get_pipeline().main_jpeg()
+    if jpeg is None:
+        return "no frame yet", 503
+    return Response(jpeg, mimetype="image/jpeg")
+
+
 def parse_args():
     parser = argparse.ArgumentParser(description="单状态双摄像头网页服务")
     parser.add_argument("--port", type=int, default=system_config.PORT)
@@ -199,4 +222,5 @@ def main():
 
 if __name__ == "__main__":
     main()
+
 
