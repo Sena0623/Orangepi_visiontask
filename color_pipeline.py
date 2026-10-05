@@ -10,8 +10,13 @@ import runtime_config
 import system_config
 from camera import CameraSession
 from view import LatestFrameView
+from stm32_serial import close_uart, uart
 
 log = logging.getLogger("color_pipeline")
+
+TASK1_TARGET_CENTER = (154, 117)
+TASK1_MM_PER_PIXEL = 98.0 / 112.0
+TASK1_LOCK_RADIUS = 15
 
 
 def openmv_lab_to_opencv_bounds(threshold):
@@ -176,11 +181,44 @@ class ColorPipeline:
                 objects.append(selected)
         return objects
 
+    def _send_task1_result(self, objects):
+        stable_objects = [item for item in objects if item["stable"]]
+        if not stable_objects:
+            return
+
+        target_x, target_y = TASK1_TARGET_CENTER
+        item = min(
+            stable_objects,
+            key=lambda value: (
+                (value["center"][0] - target_x) ** 2
+                + (value["center"][1] - target_y) ** 2
+            ),
+        )
+        color_id = int(item["color_index"]) + 1
+        center_x, center_y = item["center"]
+        dx = center_x - target_x
+        dy = center_y - target_y
+        if dx * dx + dy * dy <= TASK1_LOCK_RADIUS ** 2:
+            x_mm, y_mm = 0, 0
+        else:
+            x_mm = round(dx * TASK1_MM_PER_PIXEL)
+            y_mm = round(-dy * TASK1_MM_PER_PIXEL)
+
+        try:
+            uart(color_id, x_mm, y_mm)
+        except Exception as exc:
+            now = time.monotonic()
+            last_error = getattr(self, "_last_uart_error_time", 0.0)
+            if now - last_error >= 5.0:
+                log.warning("STM32 USB serial send failed: %s", exc)
+                self._last_uart_error_time = now
+
     def _render(self, frame):
         started = time.perf_counter()
         canvas = frame.copy()
         objects = self._detect(frame)
         self.objects = objects
+        self._send_task1_result(objects)
         for item in objects:
             x, y, width, height = item["rect"]
             cx, cy = item["center"]
@@ -241,3 +279,4 @@ class ColorPipeline:
             self.display_view.stop()
         self.display_view = None
         self.camera.stop()
+        close_uart()

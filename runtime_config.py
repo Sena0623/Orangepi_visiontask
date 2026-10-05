@@ -6,10 +6,10 @@ STATE_COLOR = 0x03
 DEFAULT_STATE = STATE_RING
 
 RING_RUNTIME = {
-    "width": 320,
-    "height": 240,
-    "capture_width": 320,
-    "capture_height": 240,
+    "width": 640,
+    "height": 480,
+    "capture_width": 640,
+    "capture_height": 480,
     "capture_fps": 60,
     "stream_fps": 30,
     "hough_fps": 20,
