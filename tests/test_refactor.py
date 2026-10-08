@@ -173,7 +173,7 @@ class ColorYoloPipelineTests(unittest.TestCase):
         frame = np.zeros((240, 320, 3), np.uint8)
         detection = (150.0, 110.0, 170.0, 130.0, 0.9, 4)
         self.pipeline.model = SimpleNamespace(
-            process=lambda image: (image.copy(), [detection], 1.0),
+            infer=lambda image: [detection],
             upscale=2,
             class_names=cfg.COLOR_YOLO_CLASS_NAMES,
         )
@@ -185,12 +185,12 @@ class ColorYoloPipelineTests(unittest.TestCase):
             send.assert_called_once_with(5, 0, 0, task_id=1)
         self.assertEqual(len(extra["detections"]), 1)
         self.assertEqual(extra["detections"][0]["class_id"], 4)
-        self.assertEqual(canvas.shape, frame.shape)
+        self.assertEqual(canvas.shape, (frame.shape[0] * 2, frame.shape[1] * 2, 3))
         json.dumps(extra)
 
     def test_empty_result_does_not_send_and_status_contract(self):
         frame = np.zeros((240, 320, 3), np.uint8)
-        self.pipeline.model = SimpleNamespace(process=lambda image: (image.copy(), [], 1.0), upscale=2)
+        self.pipeline.model = SimpleNamespace(infer=lambda image: [], upscale=2)
         with patch.object(color_yolo_pipeline, "uart") as send:
             _, result, _ = self.pipeline._render(frame)
             send.assert_not_called()

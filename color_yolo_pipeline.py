@@ -30,7 +30,12 @@ class ColorYoloPipeline:
             self.camera.start()
             if not self.camera.wait_for_frame():
                 raise RuntimeError("5秒内未读到六色YOLO摄像头第一帧")
-            self.model = yolo.Yolo(system_config.COLOR_YOLO_MODEL_PATH, runtime_config.COLOR_YOLO_CLASS_NAMES, input_size=128)
+            self.model = yolo.Yolo(system_config.COLOR_YOLO_MODEL_PATH,
+                                runtime_config.COLOR_YOLO_CLASS_NAMES,
+                                input_size=128,
+                                conf_thres=runtime_config.COLOR_YOLO_CONF_THRES,
+                                iou_thres=runtime_config.COLOR_YOLO_IOU_THRES
+                                   )
             settings = runtime_config.COLOR_YOLO_RUNTIME
             self.display_view = LatestFrameView("color-yolo-display", self.camera, self._render, settings["process_fps"], settings["jpeg_quality"], system_config.COLOR_YOLO_CPU)
             self.display_view.start()
@@ -91,17 +96,38 @@ class ColorYoloPipeline:
 
     def _render(self, frame):
         started = time.perf_counter()
-        canvas, detections, _ = self.model.process(frame)
+        # Use inference only here. The generic Yolo.process() already draws a
+        # complete overlay; calling it and drawing again caused double boxes.
+        detections = self.model.infer(frame)
+        canvas = cv2.resize(
+            frame, None, fx=self.model.upscale, fy=self.model.upscale,
+            interpolation=cv2.INTER_LINEAR,
+        )
         selected = self._stable_selection(detections, frame.shape)
         self.last_result = {"detections": [], "selected": selected, "serial": None}
         self._send_task1(selected, frame.shape)
         for x1, y1, x2, y2, confidence, class_id in detections:
             color = (0, 255, 0) if selected and class_id == selected["class_id"] else (255, 128, 0)
-            p1, p2 = (int(x1 * self.model.upscale), int(y1 * self.model.upscale)), (int(x2 * self.model.upscale), int(y2 * self.model.upscale))
+            p1 = (int(x1 * self.model.upscale), int(y1 * self.model.upscale))
+            p2 = (int(x2 * self.model.upscale), int(y2 * self.model.upscale))
             cv2.rectangle(canvas, p1, p2, color, 2)
+            center = (
+                int(round((x1 + x2) * 0.5 * self.model.upscale)),
+                int(round((y1 + y2) * 0.5 * self.model.upscale)),
+            )
+            marker_size = max(8, int(round(12 * self.model.upscale)))
+            cv2.drawMarker(canvas, center, color, cv2.MARKER_CROSS,
+                           marker_size, 2, cv2.LINE_AA)
             label = "%s %.2f" % (runtime_config.COLOR_YOLO_CLASS_NAMES[class_id], confidence)
-            cv2.putText(canvas, label, (p1[0], max(18, p1[1] - 5)), cv2.FONT_HERSHEY_SIMPLEX, 0.55, color, 2)
-            self.last_result["detections"].append({"class_id": int(class_id), "color": runtime_config.COLOR_YOLO_CLASS_NAMES[class_id], "center": [round((x1 + x2) / 2, 2), round((y1 + y2) / 2, 2)], "confidence": round(float(confidence), 4), "box": [round(x1, 2), round(y1, 2), round(x2, 2), round(y2, 2)]})
+            cv2.putText(canvas, label, (p1[0], max(18, p1[1] - 5)),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.55, color, 2)
+            self.last_result["detections"].append({
+                "class_id": int(class_id),
+                "color": runtime_config.COLOR_YOLO_CLASS_NAMES[class_id],
+                "center": [round((x1 + x2) / 2, 2), round((y1 + y2) / 2, 2)],
+                "confidence": round(float(confidence), 4),
+                "box": [round(x1, 2), round(y1, 2), round(x2, 2), round(y2, 2)],
+            })
         elapsed_ms = (time.perf_counter() - started) * 1000.0
         return canvas, self.last_result, elapsed_ms
 
@@ -122,4 +148,3 @@ class ColorYoloPipeline:
         self._history = []
         self.camera.stop()
         close_uart()
-
