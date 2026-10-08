@@ -38,8 +38,8 @@ img{width:100%;max-width:960px;border:2px solid #555;display:block}.status{white
 <div>固定物理端口：{{ device }}</div>
 {% if state_code == 1 %}
 <h3>原始画面</h3><img src="/ring/video_feed">
-<h3>Hough 调试</h3><img src="/ring/debug_feed">
-<h3>YOLO 检测</h3><img src="/ring/yolo_feed">
+<h3>圆环检测画面</h3><img src="/ring/contour_feed">
+<h3>数字模型（YOLO）检测画面</h3><img src="/ring/yolo_feed">
 {% elif state_code == 2 %}
 <h3>二维码识别画面</h3><img src="/qr/video_feed">
 <div id="qr-result" class="status">正在读取识别结果...</div>
@@ -88,7 +88,7 @@ def index():
     state_code = status["state_code"]
     pipeline = status["pipeline"]
     if state_code == runtime_config.STATE_RING:
-        title = "原有圆环检测状态"
+        title = "圆环圆心检测与数字模型检测"
         device = pipeline.get("camera", {}).get("device", system_config.RING_CAMERA_DEVICE)
     elif state_code == runtime_config.STATE_QR:
         title = "二维码识别状态"
@@ -139,12 +139,15 @@ def ring_video_feed():
     return Response(mjpeg_stream(pipeline.raw_jpeg, runtime_config.RING_RUNTIME["stream_fps"]), mimetype="multipart/x-mixed-replace; boundary=frame")
 
 
-@app.route("/ring/debug_feed")
-def ring_debug_feed():
+@app.route("/ring/contour_feed")
+def ring_contour_feed():
     if not controller.is_active(runtime_config.STATE_RING):
         return inactive_response(runtime_config.STATE_RING)
     pipeline = controller.get_pipeline()
-    return Response(mjpeg_stream(pipeline.hough_jpeg, runtime_config.RING_RUNTIME["hough_fps"]), mimetype="multipart/x-mixed-replace; boundary=frame")
+    return Response(
+        mjpeg_stream(pipeline.contour_jpeg, runtime_config.RING_RUNTIME["contour_fps"]),
+        mimetype="multipart/x-mixed-replace; boundary=frame",
+    )
 
 
 @app.route("/ring/yolo_feed")
@@ -152,7 +155,10 @@ def ring_yolo_feed():
     if not controller.is_active(runtime_config.STATE_RING):
         return inactive_response(runtime_config.STATE_RING)
     pipeline = controller.get_pipeline()
-    return Response(mjpeg_stream(pipeline.yolo_jpeg, runtime_config.RING_RUNTIME["yolo_fps"]), mimetype="multipart/x-mixed-replace; boundary=frame")
+    return Response(
+        mjpeg_stream(pipeline.yolo_jpeg, runtime_config.RING_RUNTIME["yolo_fps"]),
+        mimetype="multipart/x-mixed-replace; boundary=frame",
+    )
 
 
 @app.route("/qr/video_feed")

@@ -1,4 +1,4 @@
-"""Shared STM32 serial sender for color and numbered-ring results."""
+"""Generic STM32 serial sender with USB reconnect support."""
 import os
 import struct
 import threading
@@ -29,11 +29,22 @@ def _get_serial():
     return _serial
 
 
-def uart(item_id, x_mm, y_mm, task_id=1):
-    """Send one task-1 color or task-2 numbered-ring result.
+def _close_serial_unlocked():
+    global _serial
+    if _serial is not None:
+        try:
+            _serial.close()
+        finally:
+            _serial = None
 
-    Wire format: AA 55 task_id item_id x_low x_high y_low y_high.
-    Color calls may omit task_id; numbered-ring calls use task_id=2.
+
+def uart(item_id, x_mm, y_mm, task_id=1):
+    """Send one result using the common 8-byte STM32 packet.
+
+    Packet format: ``AA 55 task_id item_id x_low x_high y_low y_high``.
+    Task 1 accepts item IDs 1..6; task 2 accepts item IDs 1..3.
+    If USB-TTL is unplugged, the failed handle is discarded and the next
+    send retries once with a newly opened ``/dev/ttyUSB0`` connection.
     """
     task_id = int(task_id)
     item_id = int(item_id)
@@ -48,21 +59,23 @@ def uart(item_id, x_mm, y_mm, task_id=1):
 
     x_mm = max(-32768, min(32767, int(x_mm)))
     y_mm = max(-32768, min(32767, int(y_mm)))
-    packet = _FRAME_HEADER + struct.pack(
-        "<BBhh", task_id, item_id, x_mm, y_mm
-    )
+    packet = _FRAME_HEADER + struct.pack("<BBhh", task_id, item_id, x_mm, y_mm)
 
     with _serial_lock:
-        port = _get_serial()
-        port.write(packet)
-        port.flush()
-    return packet
+        last_error = None
+        for _attempt in range(2):
+            try:
+                port = _get_serial()
+                port.write(packet)
+                port.flush()
+                return packet
+            except (serial.SerialException, OSError) as exc:
+                last_error = exc
+                _close_serial_unlocked()
+        raise last_error
 
 
 def close_uart():
-    """Close the shared serial connection, if it is open."""
-    global _serial
+    """Close the shared connection; the next ``uart`` call opens it again."""
     with _serial_lock:
-        if _serial is not None:
-            _serial.close()
-            _serial = None
+        _close_serial_unlocked()

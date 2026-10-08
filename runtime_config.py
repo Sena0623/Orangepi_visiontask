@@ -5,21 +5,29 @@ STATE_QR = 0x02
 STATE_COLOR = 0x03
 DEFAULT_STATE = STATE_RING
 
-# Shared vision coordinate system. Camera-specific coordinates are normalized
-# back to this base resolution before calculating STM32 offsets.
+# YOLO task-2 serial coordinate/stability settings.
 VISION_BASE_SIZE = (320, 240)
-VISION_TARGET_CENTER = (154, 117)
+VISION_TARGET_CENTER = (160, 120)
 RING_NUMBER_STABLE_FRAMES = 5
 RING_NUMBER_STABLE_TOLERANCE = 50
 
+
+# Reference ring_detector.py parameters.
+RING_CONTOUR_MIN_AREA = 300
+RING_CONTOUR_MAX_AREA = 50000
+RING_CONTOUR_MIN_CIRCULARITY = 0.65
+RING_CONTOUR_MIN_AXIS_RATIO = 0.55
+RING_CONCENTRIC_CENTER_TOLERANCE = 20
+
+
 RING_RUNTIME = {
-    "width": 640,
-    "height": 480,
-    "capture_width": 640,
-    "capture_height": 480,
-    "capture_fps": 60,
+    "width": 320,
+    "height": 240,
+    "capture_width": 320,
+    "capture_height": 240,
+    "capture_fps": 30,
     "stream_fps": 30,
-    "hough_fps": 20,
+    "contour_fps": 20,
     "yolo_fps": 4,
     "jpeg_quality": 80,
 }
@@ -45,19 +53,13 @@ COLOR_RUNTIME = {
 }
 
 COLOR_NAMES = ("RED", "YELLOW", "BLUE", "GREEN", "BLACK", "LIGHT BLUE")
-
-# OpenCV LAB ranges. The reference MaixPy thresholds used signed A/B values;
-# those values were shifted by +128 for OpenCV's unsigned A/B channels.
-# Exact values copied from the OpenMV threshold editor.
-# OpenMV: L=0..100, A/B=-128..127. color_pipeline.py converts these
-# values to OpenCV's 8-bit LAB representation at runtime.
 COLOR_THRESHOLDS_LAB = (
-    (0, 100, 16, 127, -26, 127),       # RED
-    (0, 100, -20, 26, 14, 127),        # YELLOW
-    (0, 100, 1, 127, -128, -21),       # BLUE
-    (0, 100, -128, -22, -128, 127),    # GREEN
-    (0, 60, -9, 127, -21, 5),          # BLACK
-    (0, 100, 1, 127, -128, -22),       # LIGHT BLUE
+    (0, 100, 16, 127, -26, 127),
+    (0, 100, -20, 26, 14, 127),
+    (0, 100, 1, 127, -128, -21),
+    (0, 100, -128, -22, -128, 127),
+    (0, 60, -9, 127, -21, 5),
+    (0, 100, 1, 127, -128, -22),
 )
 
 COLOR_PIXELS_THRESHOLD = 1000
@@ -70,4 +72,3 @@ STABILITY_TOLERANCE = 4
 STABILITY_EXIT_WINDOW = 5
 STABILITY_EXIT_TOLERANCE = 4
 STABILITY_EXIT_FRAMES = 2
-
