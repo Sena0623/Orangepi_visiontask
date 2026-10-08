@@ -138,6 +138,6 @@ uart(item_id, x, y, task_id=1)  # 任务一：既有毫米偏移
 
 ## 六色 YOLO 状态
 
-新增状态 `0x04`，使用独立模型 `/home/orangepi/work/cam_demo/model/color_best.onnx`。用户需要手动上传模型；原有 `model/best.onnx` 不变。模型标签映射为 `0 BLACK`、`1 BLUE`、`2 GREEN`、`3 LIGHT BLUE`、`4 RED`、`5 YELLOW`，任务一编号对应 `1..6`。
+新增状态 `0x04`，使用独立模型 `/home/orangepi/work/cam_demo/model/color_best128.onnx`。用户需要手动上传模型；原有 `model/best.onnx` 不变。模型输入为 `128×128`，输出形状为 `(1, 10, 336)`。模型标签映射为 `0 BLACK`、`1 BLUE`、`2 GREEN`、`3 LIGHT BLUE`、`4 RED`、`5 YELLOW`，任务一编号对应 `1..6`。
 
 进入状态后访问 `/color_yolo/video_feed`、`/color_yolo/snapshot`、`/color_yolo/result`。任务一串口由该状态发送，使用当前帧像素偏移、X向右为正、Y向上为正；LAB 六色状态 `0x03` 仍显示识别结果，但不再发送任务一串口。

@@ -16,7 +16,7 @@ QR_CAMERA_DEVICE = (
 HOST = "0.0.0.0"
 PORT = 5000
 MODEL_PATH = os.path.join(BASE_DIR, "model", "best.onnx")
-COLOR_YOLO_MODEL_PATH = os.path.join(BASE_DIR, "model", "color_best.onnx")
+COLOR_YOLO_MODEL_PATH = os.path.join(BASE_DIR, "model", "color_best128.onnx")
 
 OPENCV_THREADS = 2
 RING_YOLO_CPU = {0, 1}

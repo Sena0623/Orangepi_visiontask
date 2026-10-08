@@ -67,7 +67,7 @@ COLOR_YOLO_RUNTIME = {
     "height": 240,
     "capture_fps": 30,
     "stream_fps": 30,
-    "process_fps": 4,
+    "process_fps": 20,
     "jpeg_quality": 80,
 }
 

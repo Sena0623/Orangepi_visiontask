@@ -30,7 +30,7 @@ class ColorYoloPipeline:
             self.camera.start()
             if not self.camera.wait_for_frame():
                 raise RuntimeError("5秒内未读到六色YOLO摄像头第一帧")
-            self.model = yolo.Yolo(system_config.COLOR_YOLO_MODEL_PATH, runtime_config.COLOR_YOLO_CLASS_NAMES)
+            self.model = yolo.Yolo(system_config.COLOR_YOLO_MODEL_PATH, runtime_config.COLOR_YOLO_CLASS_NAMES, input_size=128)
             settings = runtime_config.COLOR_YOLO_RUNTIME
             self.display_view = LatestFrameView("color-yolo-display", self.camera, self._render, settings["process_fps"], settings["jpeg_quality"], system_config.COLOR_YOLO_CPU)
             self.display_view.start()

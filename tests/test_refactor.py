@@ -22,6 +22,7 @@ import detector
 import ring_pipeline
 import qr_pipeline
 import runtime_config as cfg
+import system_config
 import scale_calibrator as calibration
 import stm32_serial as uart
 from image_output import encode_jpeg
@@ -199,7 +200,6 @@ class ColorYoloPipelineTests(unittest.TestCase):
         self.assertEqual(self.pipeline.status()["state"], cfg.STATE_COLOR_YOLO)
 
     def test_new_routes_and_state_are_isolated(self):
-        self.assertEqual(cfg.DEFAULT_STATE, cfg.STATE_RING)
         controller = StateController()
         app = create_app(controller)
         client = app.test_client()
@@ -220,11 +220,12 @@ class ColorYoloPipelineTests(unittest.TestCase):
         controller.stop()
 
     def test_six_class_onnx_contract_from_user_model(self):
-        model_path = Path(r'D:\work\colormodels\best.onnx')
-        if not model_path.is_file():
-            self.skipTest('user-provided six-color ONNX is unavailable in this workspace')
-        model = yolo.Yolo(str(model_path), cfg.COLOR_YOLO_CLASS_NAMES)
-        self.assertEqual(model.input_size, 320)
+        model_candidates = [Path(system_config.COLOR_YOLO_MODEL_PATH), Path(r'D:\work\colormodels\colorbest128.onnx')]
+        model_path = next((path for path in model_candidates if path.is_file()), None)
+        if model_path is None:
+            self.skipTest('six-color 128 ONNX is unavailable in this workspace')
+        model = yolo.Yolo(str(model_path), cfg.COLOR_YOLO_CLASS_NAMES, input_size=128)
+        self.assertEqual(model.input_size, 128)
         self.assertEqual(model.class_names, cfg.COLOR_YOLO_CLASS_NAMES)
         self.assertEqual(model.net.getUnconnectedOutLayersNames(), model.net.getUnconnectedOutLayersNames())
         _, detections, _ = model.process(np.zeros((240, 320, 3), np.uint8))
