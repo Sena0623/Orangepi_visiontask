@@ -22,6 +22,9 @@ img{width:100%;max-width:960px;border:2px solid #555;display:block}.status{white
 <div id="qr-result" class="status">正在读取识别结果...</div>
 {% elif state_code == 3 %}
 <h3>六色圆形物块识别画面</h3><img src="/color/video_feed">
+{% elif state_code == 4 %}
+<h3>六色物料 YOLO 识别画面</h3><img src="/color_yolo/video_feed">
+<div id="color-yolo-result" class="status">正在读取识别结果...</div>
 {% else %}
 <div class="status error">当前状态未启动：{{ error }}</div>
 {% endif %}
@@ -34,6 +37,12 @@ setInterval(()=>fetch('/health').then(r=>r.json()).then(x=>{
   if(el && x.pipeline && x.pipeline.result){
     const q=x.pipeline.result;
     el.textContent='识别结果：'+(q.text||'未识别到二维码')+'\n状态：'+(q.found?'已定位':'未定位')+'\n解码：'+q.decode_fps+' FPS / '+q.decode_ms+' ms';
+  }
+  const colorYolo=document.getElementById('color-yolo-result');
+  if(colorYolo && x.pipeline){
+    const detections=x.pipeline.detections||[];
+    const selected=x.pipeline.selected;
+    colorYolo.textContent='检测数量：'+detections.length+'\n当前目标：'+(selected ? selected.color+' center='+selected.center+' conf='+selected.confidence : '未稳定');
   }
 }).catch(()=>{}),500);
 </script></body></html>

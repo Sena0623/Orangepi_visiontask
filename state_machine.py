@@ -1,4 +1,4 @@
-"""0x01/0x02 单状态控制器：任意时刻只启动一个 pipeline。"""
+"""单状态控制器：任意时刻只启动一个 pipeline（ring/qr/color/color_yolo）。"""
 import logging
 import threading
 
@@ -6,6 +6,7 @@ import runtime_config
 from qr_pipeline import QRPipeline
 from ring_pipeline import RingPipeline
 from color_pipeline import ColorPipeline
+from color_yolo_pipeline import ColorYoloPipeline
 
 log = logging.getLogger("state_machine")
 
@@ -28,7 +29,7 @@ class StateController:
             log.exception("默认状态启动失败")
 
     def set_state(self, state):
-        if state not in (runtime_config.STATE_RING, runtime_config.STATE_QR, runtime_config.STATE_COLOR):
+        if state not in (runtime_config.STATE_RING, runtime_config.STATE_QR, runtime_config.STATE_COLOR, runtime_config.STATE_COLOR_YOLO):
             raise StateError("不支持的状态：0x%02X" % state)
 
         with self._lock:
@@ -57,6 +58,8 @@ class StateController:
             return QRPipeline()
         if state == runtime_config.STATE_COLOR:
             return ColorPipeline()
+        if state == runtime_config.STATE_COLOR_YOLO:
+            return ColorYoloPipeline()
         raise StateError("不支持的状态：0x%02X" % state)
 
     def _stop_active(self):
@@ -88,7 +91,7 @@ class StateController:
         return {
             "state": "0x%02X" % state,
             "state_code": state,
-            "state_name": {runtime_config.STATE_RING: "ring", runtime_config.STATE_QR: "qr", runtime_config.STATE_COLOR: "color"}.get(state, "unknown"),
+            "state_name": {runtime_config.STATE_RING: "ring", runtime_config.STATE_QR: "qr", runtime_config.STATE_COLOR: "color", runtime_config.STATE_COLOR_YOLO: "color_yolo"}.get(state, "unknown"),
             "active": pipeline is not None,
             "error": error,
             "pipeline": pipeline.status() if pipeline else {},

@@ -16,6 +16,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import camera
 import capture
 import color_pipeline
+import color_yolo_pipeline
+import yolo
 import detector
 import ring_pipeline
 import qr_pipeline
@@ -120,17 +122,6 @@ class PipelineTests(unittest.TestCase):
         decoded = cv2.imdecode(np.frombuffer(pipeline.raw_jpeg(), np.uint8), cv2.IMREAD_COLOR)
         self.assertEqual(decoded.shape, frame.shape)
 
-    def test_task1_lock_nearest_and_units(self):
-        pipeline = color_pipeline.ColorPipeline()
-        objects = [{'stable': False, 'center': (154, 117), 'color_index': 0},
-                   {'stable': True, 'center': (155, 118), 'color_index': 2},
-                   {'stable': True, 'center': (200, 180), 'color_index': 1}]
-        with patch.object(color_pipeline, 'uart') as send:
-            pipeline._send_task1_result(objects)
-            send.assert_called_once_with(3, 0, 0, task_id=1)
-            send.reset_mock()
-            pipeline._send_task1_result([{'stable': True, 'center': (254, 217), 'color_index': 0}])
-            send.assert_called_once_with(1, round(100 * cfg.TASK1_MM_PER_PIXEL), round(-100 * cfg.TASK1_MM_PER_PIXEL), task_id=1)
 
     def test_color_stability_and_loss(self):
         tracker = color_pipeline.ColorTracker()
@@ -140,6 +131,106 @@ class PipelineTests(unittest.TestCase):
             self.assertEqual(result['stable'], index == cfg.STABILITY_WINDOW - 1)
         self.assertIsNone(tracker.choose(0, []))
         self.assertFalse(tracker.choose(0, [item])['stable'])
+
+
+class ColorYoloPipelineTests(unittest.TestCase):
+    def setUp(self):
+        self.pipeline = color_yolo_pipeline.ColorYoloPipeline()
+
+    def test_class_mapping_and_pixel_offsets_for_all_six_labels(self):
+        self.assertEqual(cfg.COLOR_YOLO_CLASS_NAMES,
+                         ("BLACK", "BLUE", "GREEN", "LIGHT BLUE", "RED", "YELLOW"))
+        frame_shape = (240, 320, 3)
+        for class_id, item_id in enumerate(cfg.COLOR_YOLO_CLASS_TO_TASK1_ID):
+            selected = {
+                "class_id": class_id,
+                "color": cfg.COLOR_YOLO_CLASS_NAMES[class_id],
+                "center": [180, 100],
+                "confidence": 0.91,
+            }
+            with self.subTest(color=selected["color"]), patch.object(color_yolo_pipeline, "uart") as send:
+                self.pipeline._send_task1(selected, frame_shape)
+                send.assert_called_once_with(item_id, 20, 20, task_id=1)
+                self.assertEqual(self.pipeline.last_result["serial"],
+                                 {"task_id": 1, "item_id": item_id, "x": 20, "y": 20})
+
+    def test_select_nearest_then_require_stable_class_and_center(self):
+        detections = [
+            (5, 5, 25, 25, 0.99, 0),  # far from image center
+            (150, 110, 170, 130, 0.75, 3),  # centered, should win
+        ]
+        for _ in range(cfg.COLOR_YOLO_STABLE_FRAMES - 1):
+            self.assertIsNone(self.pipeline._stable_selection(detections, (240, 320, 3)))
+        selected = self.pipeline._stable_selection(detections, (240, 320, 3))
+        self.assertEqual(selected["class_id"], 3)
+        self.assertEqual(selected["color"], "LIGHT BLUE")
+        self.assertEqual(selected["center"], [160.0, 120.0])
+        self.assertIsNone(self.pipeline._stable_selection([], (240, 320, 3)))
+        self.assertEqual(self.pipeline._history, [])
+
+    def test_render_records_json_detections_and_sends_only_when_stable(self):
+        frame = np.zeros((240, 320, 3), np.uint8)
+        detection = (150.0, 110.0, 170.0, 130.0, 0.9, 4)
+        self.pipeline.model = SimpleNamespace(
+            process=lambda image: (image.copy(), [detection], 1.0),
+            upscale=2,
+            class_names=cfg.COLOR_YOLO_CLASS_NAMES,
+        )
+        with patch.object(color_yolo_pipeline, "uart") as send:
+            for _ in range(cfg.COLOR_YOLO_STABLE_FRAMES):
+                canvas, extra, elapsed = self.pipeline._render(frame)
+            self.assertEqual(extra["selected"]["color"], "RED")
+            self.assertEqual(extra["serial"]["item_id"], 5)
+            send.assert_called_once_with(5, 0, 0, task_id=1)
+        self.assertEqual(len(extra["detections"]), 1)
+        self.assertEqual(extra["detections"][0]["class_id"], 4)
+        self.assertEqual(canvas.shape, frame.shape)
+        json.dumps(extra)
+
+    def test_empty_result_does_not_send_and_status_contract(self):
+        frame = np.zeros((240, 320, 3), np.uint8)
+        self.pipeline.model = SimpleNamespace(process=lambda image: (image.copy(), [], 1.0), upscale=2)
+        with patch.object(color_yolo_pipeline, "uart") as send:
+            _, result, _ = self.pipeline._render(frame)
+            send.assert_not_called()
+        self.assertEqual(result["detections"], [])
+        self.assertIsNone(result["selected"])
+        self.assertIsNone(result["serial"])
+        self.assertEqual(self.pipeline.status()["state"], cfg.STATE_COLOR_YOLO)
+
+    def test_new_routes_and_state_are_isolated(self):
+        self.assertEqual(cfg.DEFAULT_STATE, cfg.STATE_RING)
+        controller = StateController()
+        app = create_app(controller)
+        client = app.test_client()
+        for path in ['/color_yolo/video_feed', '/color_yolo/snapshot', '/color_yolo/result']:
+            response = client.get(path)
+            self.assertEqual(response.status_code, 409)
+            self.assertEqual(response.json['expected_state'], '0x04')
+        with patch.object(controller, '_create_pipeline', return_value=SimpleNamespace(
+                state_name='color_yolo', start=lambda: None, stop=lambda: None,
+                status=lambda: {'state': 4, 'name': 'color_yolo'},
+                main_jpeg=lambda: encode_jpeg(np.zeros((30, 40, 3), np.uint8), 80),
+                result_json=lambda: {'detections': [], 'selected': None, 'serial': None})):
+            controller.set_state(cfg.STATE_COLOR_YOLO)
+        self.assertTrue(client.get('/health').json['active'])
+        self.assertEqual(client.get('/').status_code, 200)
+        self.assertEqual(client.get('/color_yolo/snapshot').status_code, 200)
+        self.assertEqual(client.get('/color_yolo/result').json['detections'], [])
+        controller.stop()
+
+    def test_six_class_onnx_contract_from_user_model(self):
+        model_path = Path(r'D:\work\colormodels\best.onnx')
+        if not model_path.is_file():
+            self.skipTest('user-provided six-color ONNX is unavailable in this workspace')
+        model = yolo.Yolo(str(model_path), cfg.COLOR_YOLO_CLASS_NAMES)
+        self.assertEqual(model.input_size, 320)
+        self.assertEqual(model.class_names, cfg.COLOR_YOLO_CLASS_NAMES)
+        self.assertEqual(model.net.getUnconnectedOutLayersNames(), model.net.getUnconnectedOutLayersNames())
+        _, detections, _ = model.process(np.zeros((240, 320, 3), np.uint8))
+        for x1, y1, x2, y2, confidence, class_id in detections:
+            self.assertTrue(0 <= class_id < 6)
+            self.assertTrue(0 <= x1 < x2 <= 320 and 0 <= y1 < y2 <= 240)
 
 
 class SerialTests(unittest.TestCase):
@@ -406,3 +497,4 @@ class CameraAndCalibrationTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+

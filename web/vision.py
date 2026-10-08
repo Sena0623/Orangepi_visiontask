@@ -27,9 +27,15 @@ def create_app(controller):
         elif state_code == runtime_config.STATE_QR:
             title = "二维码识别状态"
             device = pipeline.get("camera", {}).get("device", system_config.QR_CAMERA_DEVICE)
-        else:
+        elif state_code == runtime_config.STATE_COLOR:
             title = "六色圆形物块识别状态"
             device = pipeline.get("camera", {}).get("device", system_config.RING_CAMERA_DEVICE)
+        elif state_code == runtime_config.STATE_COLOR_YOLO:
+            title = "六色物料 YOLO 识别状态"
+            device = pipeline.get("camera", {}).get("device", system_config.RING_CAMERA_DEVICE)
+        else:
+            title = "未知状态"
+            device = system_config.RING_CAMERA_DEVICE
         return render_template(
             "main.html",
             title=title,
@@ -52,6 +58,7 @@ def create_app(controller):
             runtime_config.STATE_RING: runtime_config.RING_RUNTIME,
             runtime_config.STATE_QR: runtime_config.QR_RUNTIME,
             runtime_config.STATE_COLOR: runtime_config.COLOR_RUNTIME,
+            runtime_config.STATE_COLOR_YOLO: runtime_config.COLOR_YOLO_RUNTIME,
         }[controller.get_state()]
         fps = settings["stream_fps"]
         return video_response(pipeline.main_jpeg, fps)
@@ -119,5 +126,24 @@ def create_app(controller):
             return inactive_response(runtime_config.STATE_COLOR)
         jpeg = controller.get_pipeline().main_jpeg()
         return jpeg_response(jpeg)
+
+    @app.route("/color_yolo/video_feed")
+    def color_yolo_video_feed():
+        if not controller.is_active(runtime_config.STATE_COLOR_YOLO):
+            return inactive_response(runtime_config.STATE_COLOR_YOLO)
+        pipeline = controller.get_pipeline()
+        return video_response(pipeline.main_jpeg, runtime_config.COLOR_YOLO_RUNTIME["stream_fps"])
+
+    @app.route("/color_yolo/snapshot")
+    def color_yolo_snapshot():
+        if not controller.is_active(runtime_config.STATE_COLOR_YOLO):
+            return inactive_response(runtime_config.STATE_COLOR_YOLO)
+        return jpeg_response(controller.get_pipeline().main_jpeg())
+
+    @app.route("/color_yolo/result")
+    def color_yolo_result():
+        if not controller.is_active(runtime_config.STATE_COLOR_YOLO):
+            return inactive_response(runtime_config.STATE_COLOR_YOLO)
+        return jsonify(controller.get_pipeline().result_json())
 
     return app

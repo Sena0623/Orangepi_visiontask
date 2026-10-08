@@ -16,6 +16,7 @@ QR_CAMERA_DEVICE = (
 HOST = "0.0.0.0"
 PORT = 5000
 MODEL_PATH = os.path.join(BASE_DIR, "model", "best.onnx")
+COLOR_YOLO_MODEL_PATH = os.path.join(BASE_DIR, "model", "color_best.onnx")
 
 OPENCV_THREADS = 2
 RING_YOLO_CPU = {0, 1}
@@ -23,6 +24,7 @@ RING_CONTOUR_CPU = {2, 3}
 QR_CPU = {0, 1, 2, 3}
 
 COLOR_CPU = {0, 1, 2, 3}
+COLOR_YOLO_CPU = {0, 1, 2, 3}
 
 # Services and USB-TTL. Environment overrides retain the old deployment API.
 CAPTURE_PORT = 5001

@@ -39,10 +39,21 @@ STATUS_COLOR = (255, 255, 255)
 
 
 class Yolo:
-    """加载 onnx 并推理; 只给一个线程用 (app.py 的 YOLO 视图线程)."""
+    """Configurable OpenCV-DNN YOLO detector used by the ring and color states."""
 
-    def __init__(self, model_path=MODEL_PATH):
+    def __init__(self, model_path=MODEL_PATH, class_names=CLASS_NAMES,
+                 input_size=INPUT_SIZE, conf_thres=CONF_THRES,
+                 iou_thres=IOU_THRES, max_det=MAX_DET, pad_value=PAD_VALUE,
+                 box_color=BOX_COLOR, upscale=UPSCALE):
         self.model_path = model_path
+        self.class_names = tuple(class_names)
+        self.input_size = int(input_size)
+        self.conf_thres = float(conf_thres)
+        self.iou_thres = float(iou_thres)
+        self.max_det = int(max_det)
+        self.pad_value = int(pad_value)
+        self.box_color = box_color
+        self.upscale = int(upscale)
         if not os.path.isfile(model_path):
             raise FileNotFoundError("模型文件不存在: %s" % model_path)
         self.net = cv2.dnn.readNetFromONNX(model_path)
@@ -50,101 +61,82 @@ class Yolo:
         log.info("YOLO 模型已加载: %s, 输出形状 %s", model_path, shape)
 
     def warmup(self):
-        """跑一次空推理: 校验输出形状, 同时把 OpenCV 线程池建在当前线程的核上."""
-        blank = np.full((INPUT_SIZE, INPUT_SIZE, 3), PAD_VALUE, np.uint8)
+        blank = np.full((self.input_size, self.input_size, 3), self.pad_value, np.uint8)
         out = self._forward(blank)
-        if out.ndim != 3 or out.shape[1] != 4 + len(CLASS_NAMES):
-            raise RuntimeError("模型输出形状不符合预期: %s (期望 1x%dxN)"
-                               % (out.shape, 4 + len(CLASS_NAMES)))
+        expected = 4 + len(self.class_names)
+        if out.ndim != 3 or out.shape[1] != expected:
+            raise RuntimeError("模型输出形状不符合预期: %s (期望 1x%dxN)" % (out.shape, expected))
         return out.shape
 
     def _forward(self, img):
-        blob = cv2.dnn.blobFromImage(img, 1 / 255.0, (INPUT_SIZE, INPUT_SIZE), swapRB=True)
+        blob = cv2.dnn.blobFromImage(img, 1 / 255.0,
+                                     (self.input_size, self.input_size), swapRB=True)
         self.net.setInput(blob)
         return self.net.forward()
 
-    @staticmethod
-    def letterbox(frame):
-        """等比缩放到 320x320 并居中填充; 返回 (图, 缩放比, 左偏移, 上偏移)."""
+    def letterbox(self, frame):
         h, w = frame.shape[:2]
-        ratio = min(INPUT_SIZE / h, INPUT_SIZE / w)
+        ratio = min(self.input_size / h, self.input_size / w)
         nh, nw = int(round(h * ratio)), int(round(w * ratio))
-        img = np.full((INPUT_SIZE, INPUT_SIZE, 3), PAD_VALUE, np.uint8)
-        left, top = (INPUT_SIZE - nw) // 2, (INPUT_SIZE - nh) // 2
-        img[top:top + nh, left:left + nw] = cv2.resize(frame, (nw, nh),
-                                                       interpolation=cv2.INTER_LINEAR)
+        img = np.full((self.input_size, self.input_size, 3), self.pad_value, np.uint8)
+        left, top = (self.input_size - nw) // 2, (self.input_size - nh) // 2
+        img[top:top + nh, left:left + nw] = cv2.resize(frame, (nw, nh), interpolation=cv2.INTER_LINEAR)
         return img, ratio, left, top
 
     def infer(self, frame):
-        """返回 [(x1, y1, x2, y2, conf, cls_id)]; 坐标是输入 frame 的像素."""
         h, w = frame.shape[:2]
         img, ratio, dx, dy = self.letterbox(frame)
-        pred = self._forward(img)[0].T            # (N, 4+nc)
+        pred = self._forward(img)[0].T
         scores = pred[:, 4:]
         cls_ids = scores.argmax(axis=1)
         confs = scores[np.arange(len(pred)), cls_ids]
-
-        keep = confs > CONF_THRES
+        keep = confs > self.conf_thres
         if not keep.any():
             return []
-        boxes = pred[keep, :4]                    # cx, cy, w, h (320px 输入图单位)
+        boxes = pred[keep, :4]
         confs, cls_ids = confs[keep], cls_ids[keep]
-
-        # 去掉 letterbox 影响, 映射回原帧像素
         cx = (boxes[:, 0] - dx) / ratio
         cy = (boxes[:, 1] - dy) / ratio
-        bw = boxes[:, 2] / ratio
-        bh = boxes[:, 3] / ratio
-        ux1, uy1 = cx - bw / 2, cy - bh / 2
-        ux2, uy2 = cx + bw / 2, cy + bh / 2
-        x1 = np.clip(ux1, 0, w - 1)
-        y1 = np.clip(uy1, 0, h - 1)
-        x2 = np.clip(ux2, 0, w - 1)
-        y2 = np.clip(uy2, 0, h - 1)
-        # 丢掉完全在画面外的框和裁剪后退化成线/点的框
-        valid = (ux2 > 0) & (uy2 > 0) & (ux1 < w) & (uy1 < h) & (x2 - x1 >= 1) & (y2 - y1 >= 1)
+        bw, bh = boxes[:, 2] / ratio, boxes[:, 3] / ratio
+        ux1, uy1, ux2, uy2 = cx - bw / 2, cy - bh / 2, cx + bw / 2, cy + bh / 2
+        x1, y1 = np.clip(ux1, 0, w - 1), np.clip(uy1, 0, h - 1)
+        x2, y2 = np.clip(ux2, 0, w - 1), np.clip(uy2, 0, h - 1)
+        valid = ((ux2 > 0) & (uy2 > 0) & (ux1 < w) & (uy1 < h)
+                 & (x2 - x1 >= 1) & (y2 - y1 >= 1))
         if not valid.any():
             return []
         x1, y1, x2, y2 = x1[valid], y1[valid], x2[valid], y2[valid]
         confs, cls_ids = confs[valid], cls_ids[valid]
         xywh = np.stack([x1, y1, x2 - x1, y2 - y1], axis=1)
-
-        idx = cv2.dnn.NMSBoxes(xywh.tolist(), confs.tolist(), CONF_THRES, IOU_THRES)
+        idx = cv2.dnn.NMSBoxes(xywh.tolist(), confs.tolist(), self.conf_thres, self.iou_thres)
         if len(idx) == 0:
             return []
         idx = np.array(idx).flatten()
-        order = idx[np.argsort(-confs[idx])][:MAX_DET]
+        order = idx[np.argsort(-confs[idx])][:self.max_det]
         return [(float(x1[i]), float(y1[i]), float(x2[i]), float(y2[i]),
                  float(confs[i]), int(cls_ids[i])) for i in order]
 
-    @staticmethod
-    def draw(frame, dets, elapsed_ms):
-        """原帧放大 UPSCALE 倍后画框 + 标签 + 左上角状态行."""
-        canvas = cv2.resize(frame, None, fx=UPSCALE, fy=UPSCALE,
+    def draw(self, frame, dets, elapsed_ms):
+        canvas = cv2.resize(frame, None, fx=self.upscale, fy=self.upscale,
                             interpolation=cv2.INTER_LINEAR)
         for x1, y1, x2, y2, conf, cls_id in dets:
-            p1 = (int(x1 * UPSCALE), int(y1 * UPSCALE))
-            p2 = (int(x2 * UPSCALE), int(y2 * UPSCALE))
-            cv2.rectangle(canvas, p1, p2, BOX_COLOR, 2)
-            label = "%s %.2f" % (CLASS_NAMES[cls_id], conf)
+            p1, p2 = (int(x1 * self.upscale), int(y1 * self.upscale)), (int(x2 * self.upscale), int(y2 * self.upscale))
+            cv2.rectangle(canvas, p1, p2, self.box_color, 2)
+            label = "%s %.2f" % (self.class_names[cls_id], conf)
             (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.6, 2)
             ty = p1[1] if p1[1] - th - 6 < 0 else p1[1] - 6
             tx = min(p1[0], max(0, canvas.shape[1] - tw - 4))
-            cv2.rectangle(canvas, (tx, max(0, ty - th - 4)), (tx + tw + 4, ty), BOX_COLOR, -1)
-            cv2.putText(canvas, label, (tx + 2, ty - 3), cv2.FONT_HERSHEY_SIMPLEX, 0.6,
-                        LABEL_TEXT_COLOR, 2)
-        cv2.putText(canvas, "det:%d ms:%.1f fps:%.1f"
-                    % (len(dets), elapsed_ms, 1000.0 / max(elapsed_ms, 0.001)),
+            cv2.rectangle(canvas, (tx, max(0, ty - th - 4)), (tx + tw + 4, ty), self.box_color, -1)
+            cv2.putText(canvas, label, (tx + 2, ty - 3), cv2.FONT_HERSHEY_SIMPLEX, 0.6, LABEL_TEXT_COLOR, 2)
+        cv2.putText(canvas, "det:%d ms:%.1f fps:%.1f" % (len(dets), elapsed_ms, 1000.0 / max(elapsed_ms, 0.001)),
                     (8, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.6, STATUS_COLOR, 1)
         return canvas
 
     def process(self, frame):
-        """跑完推理+画框, 返回 (canvas, dets, elapsed_ms); 没检出也照常出图."""
-        t0 = time.perf_counter()
+        started = time.perf_counter()
         dets = self.infer(frame)
-        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        elapsed_ms = (time.perf_counter() - started) * 1000.0
         return self.draw(frame, dets, elapsed_ms), dets, elapsed_ms
-
 
 # ---------------- 离线自测 ----------------
 def synthetic_frame():
