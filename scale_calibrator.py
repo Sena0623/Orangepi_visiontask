@@ -9,71 +9,30 @@ import time
 
 import cv2
 import numpy as np
-from flask import Flask, Response, jsonify, render_template_string
+from web.calibration import create_app as make_app
+from image_output import encode_jpeg
+import runtime_config
 
 import system_config
-#cd /home/orangepi/work/cam_demo./.venv/bin/python scale_calibrator.py
 
-#cd ~/work/cam_demo
-#pkill -f '[s]cale_calibrator.py'
-
-KNOWN_RECTANGLE_SIZE_MM = 120.0
-DEFAULT_HOST = "0.0.0.0"
-DEFAULT_PORT = 5002
-DEFAULT_WIDTH = 640
-DEFAULT_HEIGHT = 480
-DEFAULT_FPS = 30
+KNOWN_RECTANGLE_SIZE_MM = runtime_config.CALIBRATION_RUNTIME["known_size_mm"]
+DEFAULT_HOST = system_config.HOST
+DEFAULT_PORT = system_config.CALIBRATION_PORT
+DEFAULT_WIDTH = runtime_config.CALIBRATION_RUNTIME["width"]
+DEFAULT_HEIGHT = runtime_config.CALIBRATION_RUNTIME["height"]
+DEFAULT_FPS = runtime_config.CALIBRATION_RUNTIME["fps"]
 
 # Shape-only detection parameters. No color threshold is used.
-MIN_CONTOUR_AREA = 1200.0
-MIN_RECTANGULARITY = 0.45
-MIN_SQUARE_ASPECT = 0.55
-APPROX_EPSILON_RATIO = 0.04
-CANNY_LOW = 50
-CANNY_HIGH = 150
-MORPH_KERNEL_SIZE = (5, 5)
-MORPH_CLOSE_ITERATIONS = 2
-STABLE_HISTORY_SIZE = 12
-JPEG_QUALITY = 85
-
-
-HTML = """
-<!doctype html>
-<html>
-<head>
-<meta charset="utf-8">
-<title>Rectangle Scale Calibrator</title>
-<style>
-body { background:#111; color:#eee; font-family:Arial,sans-serif; margin:0; padding:16px; }
-main { max-width:1000px; margin:auto; }
-h1 { margin:0 0 12px; font-size:24px; }
-img { width:100%; max-width:960px; border:2px solid #555; display:block; }
-pre { background:#222; padding:12px; white-space:pre-wrap; }
-.ok { color:#63e66d; } .bad { color:#ff7777; }
-</style>
-</head>
-<body>
-<main>
-<h1>120 x 120 mm Rectangle Scale Calibrator</h1>
-<img src="/video_feed" alt="calibration video">
-<pre id="status">Loading...</pre>
-</main>
-<script>
-async function refresh() {
-  try {
-    const r = await fetch('/status');
-    const s = await r.json();
-    document.getElementById('status').textContent = JSON.stringify(s, null, 2);
-  } catch (e) {
-    document.getElementById('status').textContent = String(e);
-  }
-}
-setInterval(refresh, 500);
-refresh();
-</script>
-</body>
-</html>
-"""
+MIN_CONTOUR_AREA = runtime_config.CALIBRATION_MIN_CONTOUR_AREA
+MIN_RECTANGULARITY = runtime_config.CALIBRATION_MIN_RECTANGULARITY
+MIN_SQUARE_ASPECT = runtime_config.CALIBRATION_MIN_SQUARE_ASPECT
+APPROX_EPSILON_RATIO = runtime_config.CALIBRATION_APPROX_EPSILON_RATIO
+CANNY_LOW = runtime_config.CALIBRATION_CANNY_LOW
+CANNY_HIGH = runtime_config.CALIBRATION_CANNY_HIGH
+MORPH_KERNEL_SIZE = runtime_config.CALIBRATION_MORPH_KERNEL_SIZE
+MORPH_CLOSE_ITERATIONS = runtime_config.CALIBRATION_MORPH_CLOSE_ITERATIONS
+STABLE_HISTORY_SIZE = runtime_config.CALIBRATION_STABLE_HISTORY_SIZE
+JPEG_QUALITY = runtime_config.CALIBRATION_JPEG_QUALITY
 
 
 def order_box_points(points):
@@ -109,7 +68,7 @@ def measure_corners(corners, known_size_mm):
     }
 
 
-def _candidate_from_contour(contour, frame_shape):
+def _candidate_from_contour(contour, frame_shape, known_size_mm=KNOWN_RECTANGLE_SIZE_MM):
     area = float(cv2.contourArea(contour))
     if area < MIN_CONTOUR_AREA:
         return None
@@ -134,7 +93,7 @@ def _candidate_from_contour(contour, frame_shape):
         return None
 
     corners = order_box_points(cv2.boxPoints(rectangle))
-    measurement = measure_corners(corners, KNOWN_RECTANGLE_SIZE_MM)
+    measurement = measure_corners(corners, known_size_mm)
     if measurement is None:
         return None
 
@@ -157,7 +116,7 @@ def _candidate_from_contour(contour, frame_shape):
 
 def detect_rectangle(frame, known_size_mm=KNOWN_RECTANGLE_SIZE_MM):
     gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-    blurred = cv2.GaussianBlur(gray, (5, 5), 0)
+    blurred = cv2.GaussianBlur(gray, runtime_config.CALIBRATION_BLUR_KERNEL, 0)
     edges = cv2.Canny(blurred, CANNY_LOW, CANNY_HIGH)
     kernel = cv2.getStructuringElement(
         cv2.MORPH_RECT, MORPH_KERNEL_SIZE
@@ -172,11 +131,8 @@ def detect_rectangle(frame, known_size_mm=KNOWN_RECTANGLE_SIZE_MM):
 
     candidates = []
     for contour in contours:
-        candidate = _candidate_from_contour(contour, frame.shape)
+        candidate = _candidate_from_contour(contour, frame.shape, known_size_mm)
         if candidate is not None:
-            candidate["measurement"] = measure_corners(
-                candidate["corners"], known_size_mm
-            )
             candidates.append(candidate)
 
     if not candidates:
@@ -301,11 +257,6 @@ class CalibrationStream:
                 time.sleep(0.05)
                 continue
 
-            if frame.shape[1] != self.width or frame.shape[0] != self.height:
-                frame = cv2.resize(
-                    frame, (self.width, self.height),
-                    interpolation=cv2.INTER_AREA,
-                )
             candidate, _ = detect_rectangle(frame, self.known_size_mm)
             stable_average = None
             if candidate is not None:
@@ -338,14 +289,12 @@ class CalibrationStream:
             display = annotate(
                 frame, candidate, stable_average, self.known_size_mm
             )
-            encoded, buffer = cv2.imencode(
-                ".jpg", display,
-                [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY],
-            )
-            if encoded:
-                with self.lock:
-                    self.jpeg = buffer.tobytes()
-                    self.metrics = metrics
+            jpeg = encode_jpeg(display, JPEG_QUALITY)
+            if jpeg is None:
+                raise RuntimeError("Calibration JPEG encoding failed")
+            with self.lock:
+                self.jpeg = jpeg
+                self.metrics = metrics
 
     def get_jpeg(self):
         with self.lock:
@@ -363,45 +312,6 @@ class CalibrationStream:
         if self.cap is not None:
             self.cap.release()
             self.cap = None
-
-
-def make_app(stream):
-    app = Flask(__name__)
-
-    @app.route("/")
-    def index():
-        return render_template_string(HTML)
-
-    @app.route("/status")
-    def status():
-        return jsonify(stream.get_metrics())
-
-    @app.route("/snapshot")
-    def snapshot():
-        jpeg = stream.get_jpeg()
-        if jpeg is None:
-            return "no frame yet", 503
-        return Response(jpeg, mimetype="image/jpeg")
-
-    @app.route("/video_feed")
-    def video_feed():
-        def generate():
-            while True:
-                jpeg = stream.get_jpeg()
-                if jpeg is None:
-                    time.sleep(0.05)
-                    continue
-                yield (
-                    b"--frame\r\nContent-Type: image/jpeg\r\n\r\n"
-                    + jpeg + b"\r\n"
-                )
-                time.sleep(0.03)
-        return Response(
-            generate(),
-            mimetype="multipart/x-mixed-replace; boundary=frame",
-        )
-
-    return app
 
 
 def run_self_test():

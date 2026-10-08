@@ -1,171 +1,162 @@
-"""Reference-compatible single ring-center detector for Orange Pi."""
-import logging
+"""Ring detection: one API, contour/Hough algorithms, native input coordinates.
+
+process(frame[, method]) -> (2W x 3H debug canvas, detection dict, milliseconds).
+No algorithm resizes the input. All pixel thresholds live in runtime_config.
+"""
 import math
 import time
 
 import cv2
 import numpy as np
 
-import runtime_config
-
-log = logging.getLogger("detector")
-
-PANEL_W, PANEL_H = 320, 240
-CANVAS_W, CANVAS_H = 640, 720
-FULL_FRAME_ROI = (0, 0, PANEL_W, PANEL_H)
-BLUR_KERNEL = (5, 5)
-CANNY_LOW = 50
-CANNY_HIGH = 150
-_size_warned = False
-
-
-def _param(name, default):
-    return getattr(runtime_config, name, default)
+import runtime_config as cfg
 
 
 def _prepare(frame):
-    global _size_warned
     if frame is None:
         raise ValueError("frame is None")
     if frame.ndim == 2:
-        frame = cv2.cvtColor(frame, cv2.COLOR_GRAY2BGR)
-    elif frame.ndim != 3:
-        raise ValueError("frame must be a 2D or 3D image")
-    elif frame.shape[2] == 4:
-        frame = cv2.cvtColor(frame, cv2.COLOR_BGRA2BGR)
-    height, width = frame.shape[:2]
-    if (width, height) != (PANEL_W, PANEL_H):
-        if not _size_warned:
-            log.warning("输入尺寸 %sx%s != %sx%s, 已归一化到 %sx%s", width, height, PANEL_W, PANEL_H)
-            _size_warned = True
-        interpolation = cv2.INTER_AREA if width > PANEL_W or height > PANEL_H else cv2.INTER_LINEAR
-        frame = cv2.resize(frame, (PANEL_W, PANEL_H), interpolation=interpolation)
+        return cv2.cvtColor(frame, cv2.COLOR_GRAY2BGR)
+    if frame.ndim != 3:
+        raise ValueError("frame must be a gray, BGR or BGRA image")
+    if frame.shape[2] == 4:
+        return cv2.cvtColor(frame, cv2.COLOR_BGRA2BGR)
+    if frame.shape[2] != 3:
+        raise ValueError("frame must have 3 or 4 channels")
     return frame
 
 
 def _ellipse_json(ellipse):
-    (center_x, center_y), (axis_a, axis_b), angle = ellipse
-    return [[round(float(center_x), 2), round(float(center_y), 2)],
-            [round(float(axis_a), 2), round(float(axis_b), 2)],
-            round(float(angle), 2)]
+    (x, y), (a, b), angle = ellipse
+    return [[round(float(x), 2), round(float(y), 2)],
+            [round(float(a), 2), round(float(b), 2)], round(float(angle), 2)]
 
 
-def _find_innermost(gray):
-    blurred = cv2.GaussianBlur(gray, BLUR_KERNEL, 0)
-    edges = cv2.Canny(blurred, CANNY_LOW, CANNY_HIGH)
+def _result(frame, method, circles, ellipses):
+    """Both algorithms expose the same JSON-safe, current-frame contract."""
+    height, width = frame.shape[:2]
+    centers = [circle[:2] for circle in circles]
+    count = len(circles)
+    return {
+        "status": "DETECTED" if count else "NO_CIRCLE", "detector": method,
+        "center": centers[0] if count else None, "centers": centers,
+        "circle": circles[0] if count else None, "circles": circles,
+        "ellipse": ellipses[0] if ellipses else None, "ellipses": ellipses,
+        "candidate_count": count, "group_support": count,
+        "roi": [0, 0, width, height],
+    }
+
+
+def _compose(frame, tiles):
+    """Preserve the two-column, three-row layouts, without a fixed panel size."""
+    height, width = frame.shape[:2]
+    canvas = np.zeros((3 * height, 2 * width, 3), dtype=np.uint8)
+    for index, tile in enumerate(tiles):
+        if tile.ndim == 2:
+            tile = cv2.cvtColor(tile, cv2.COLOR_GRAY2BGR)
+        y, x = (index // 2) * height, (index % 2) * width
+        canvas[y:y + height, x:x + width] = tile
+    return canvas
+
+
+def process_contour(frame):
+    """Canny -> contour geometry -> fitEllipse; draw every qualifying contour."""
+    started = time.perf_counter()
+    frame = _prepare(frame)
+    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    blurred = cv2.GaussianBlur(gray, cfg.RING_CONTOUR_BLUR_KERNEL, 0)
+    edges = cv2.Canny(blurred, cfg.RING_CONTOUR_CANNY_LOW, cfg.RING_CONTOUR_CANNY_HIGH)
     contours, _ = cv2.findContours(edges, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
-    min_area = float(_param("RING_CONTOUR_MIN_AREA", 500))
-    max_area = float(_param("RING_CONTOUR_MAX_AREA", 30000))
-    min_circularity = float(_param("RING_CONTOUR_MIN_CIRCULARITY", 0.65))
-    min_axis_ratio = float(_param("RING_CONTOUR_MIN_AXIS_RATIO", 0.55))
-    tolerance_squared = float(_param("RING_CONCENTRIC_CENTER_TOLERANCE", 12)) ** 2
     candidates = []
     for contour in contours:
         if len(contour) < 5:
             continue
         area = abs(float(cv2.contourArea(contour)))
-        if area < min_area or area > max_area:
+        if not cfg.RING_CONTOUR_MIN_AREA <= area <= cfg.RING_CONTOUR_MAX_AREA:
             continue
         perimeter = float(cv2.arcLength(contour, True))
         if perimeter <= 0:
             continue
-        circularity = 4.0 * math.pi * area / (perimeter * perimeter)
-        if circularity < min_circularity:
+        if 4.0 * math.pi * area / (perimeter * perimeter) < cfg.RING_CONTOUR_MIN_CIRCULARITY:
             continue
         ellipse = cv2.fitEllipse(contour)
-        (center_x, center_y), (axis_a, axis_b), _ = ellipse
-        major_axis = max(float(axis_a), float(axis_b))
-        if major_axis <= 0 or min(axis_a, axis_b) / major_axis < min_axis_ratio:
+        (x, y), (a, b), _ = ellipse
+        major = max(float(a), float(b))
+        if major <= 0 or min(a, b) / major < cfg.RING_CONTOUR_MIN_AXIS_RATIO:
             continue
-        candidates.append({
-            "ellipse": ellipse,
-            "center": (int(center_x), int(center_y)),
-            "major_axis": major_axis,
-        })
-    best_group = []
-    best_score = (0, 0.0)
-    for anchor in candidates:
-        group = [candidate for candidate in candidates if
-                 (candidate["center"][0] - anchor["center"][0]) ** 2 +
-                 (candidate["center"][1] - anchor["center"][1]) ** 2 <= tolerance_squared]
-        score = (len(group), max(candidate["major_axis"] for candidate in group))
-        if score > best_score:
-            best_group = group
-            best_score = score
-    selected = None
-    if len(best_group) >= 2:
-        selected = min(best_group, key=lambda candidate: candidate["major_axis"])
-    elif len(candidates) == 1:
-        selected = candidates[0]
-    return selected, candidates, best_group, edges
+        candidates.append((ellipse, [int(x), int(y)]))
 
-
-def _draw_overlay(gray, candidates):
+    elapsed_ms = (time.perf_counter() - started) * 1000.0
     overlay = gray.copy()
     if not candidates:
-        cv2.putText(overlay, "NO_CIRCLE", (8, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.55, 255, 1, cv2.LINE_AA)
-        return overlay
-    # 不按目标/位置/面积再筛选：所有满足几何条件的候选圆环全部显示。
-    for index, candidate in enumerate(candidates, 1):
-        ellipse = candidate["ellipse"]
-        center_x, center_y = candidate["center"]
+        cv2.putText(overlay, "NO_CIRCLE", (8, 22), cv2.FONT_HERSHEY_SIMPLEX,
+                    0.55, 255, 1, cv2.LINE_AA)
+    for index, (ellipse, center) in enumerate(candidates, 1):
+        x, y = center
         cv2.ellipse(overlay, ellipse, 255, 2, cv2.LINE_AA)
-        cv2.drawMarker(overlay, (center_x, center_y), 255, cv2.MARKER_CROSS, 14, 2)
-        cv2.putText(overlay, "R%d %d,%d" % (index, center_x, center_y),
-                    (center_x + 8, max(15, center_y - 8)), cv2.FONT_HERSHEY_SIMPLEX, 0.4, 255, 1, cv2.LINE_AA)
-    return overlay
+        cv2.drawMarker(overlay, (x, y), 255, cv2.MARKER_CROSS, 14, 2)
+        cv2.putText(overlay, "R%d %d,%d" % (index, x, y),
+                    (x + 8, max(15, y - 8)), cv2.FONT_HERSHEY_SIMPLEX,
+                    0.4, 255, 1, cv2.LINE_AA)
+    canvas = _compose(frame, [gray, edges, overlay, overlay, frame, overlay])
+    height, width = frame.shape[:2]
+    cv2.putText(canvas, "CONTOUR_REFERENCE", (width, 2 * height + 20),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 1)
+    cv2.putText(canvas, "candidates:%d group:%d time:%dms"
+                % (len(candidates), len(candidates), round(elapsed_ms)),
+                (width, 2 * height + 44), cv2.FONT_HERSHEY_SIMPLEX,
+                0.52, (255, 255, 255), 1)
+    circles = [[*center, min(float(e[1][0]), float(e[1][1])) / 2.0]
+               for e, center in candidates]
+    ellipses = [_ellipse_json(e) for e, _ in candidates]
+    return canvas, _result(frame, "CONTOUR_REFERENCE", circles, ellipses), elapsed_ms
 
 
-def _compose_canvas(frame, gray, edges, overlay, elapsed_ms, candidate_count, group_support):
-    canvas = np.zeros((CANVAS_H, CANVAS_W, 3), dtype=np.uint8)
-    gray_bgr = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
-    edges_bgr = cv2.cvtColor(edges, cv2.COLOR_GRAY2BGR)
-    overlay_bgr = cv2.cvtColor(overlay, cv2.COLOR_GRAY2BGR)
-    canvas[0:PANEL_H, 0:PANEL_W] = gray_bgr
-    canvas[0:PANEL_H, PANEL_W:2 * PANEL_W] = edges_bgr
-    canvas[PANEL_H:2 * PANEL_H, 0:PANEL_W] = overlay_bgr
-    canvas[PANEL_H:2 * PANEL_H, PANEL_W:2 * PANEL_W] = overlay_bgr
-    canvas[2 * PANEL_H:3 * PANEL_H, 0:PANEL_W] = frame
-    canvas[2 * PANEL_H:3 * PANEL_H, PANEL_W:2 * PANEL_W] = overlay_bgr
-    x0, y0 = PANEL_W, 2 * PANEL_H + 20
-    cv2.putText(canvas, "CONTOUR_REFERENCE", (x0, y0), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 1)
-    cv2.putText(canvas, "candidates:%d group:%d time:%dms" % (candidate_count, group_support, round(elapsed_ms)),
-                (x0, y0 + 24), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (255, 255, 255), 1)
-    return canvas
-
-
-def process(frame_bgr):
+def process_hough(frame):
+    """Original Sobel -> OTSU -> morphology -> HoughCircles, without resizing."""
     started = time.perf_counter()
-    frame = _prepare(frame_bgr)
-    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-    selected, candidates, best_group, edges = _find_innermost(gray)
+    frame = _prepare(frame)
+    sx = cv2.convertScaleAbs(cv2.Sobel(frame, cv2.CV_16S, 1, 0))
+    sy = cv2.convertScaleAbs(cv2.Sobel(frame, cv2.CV_16S, 0, 1))
+    sobel = cv2.addWeighted(sx, 0.5, sy, 0.5, 0)
+    gray = cv2.cvtColor(sobel, cv2.COLOR_BGR2GRAY)
+    _, binary = cv2.threshold(gray, 0, 255, cv2.THRESH_OTSU)
+    kernel = np.ones(cfg.RING_HOUGH_KERNEL_SIZE, np.uint8)
+    morph = binary
+    operations = {"dilate": cv2.dilate, "erode": cv2.erode}
+    for op in cfg.RING_HOUGH_MORPH_OPS:
+        morph = operations[op](morph, kernel, iterations=1)
+    hough_input = cv2.GaussianBlur(morph, cfg.RING_HOUGH_BLUR_KERNEL,
+                                  cfg.RING_HOUGH_BLUR_SIGMA)
+    raw_circles = cv2.HoughCircles(
+        hough_input, cv2.HOUGH_GRADIENT,
+        dp=cfg.RING_HOUGH_DP, minDist=cfg.RING_HOUGH_MIN_DIST,
+        param1=cfg.RING_HOUGH_PARAM1, param2=cfg.RING_HOUGH_PARAM2,
+        minRadius=cfg.RING_HOUGH_MIN_RADIUS, maxRadius=cfg.RING_HOUGH_MAX_RADIUS,
+    )
+    circles = [] if raw_circles is None else np.round(raw_circles[0]).astype(np.int32).tolist()
+    hough_vis = cv2.cvtColor(hough_input, cv2.COLOR_GRAY2BGR)
+    overlay = frame.copy()
+    for x, y, radius in circles:
+        for tile in (hough_vis, overlay):
+            cv2.circle(tile, (x, y), radius, (0, 0, 255), 2)
+            cv2.drawMarker(tile, (x, y), (255, 0, 0), cv2.MARKER_CROSS, 10, 2)
     elapsed_ms = (time.perf_counter() - started) * 1000.0
-    # selected/best_group 仅保留兼容旧状态字段；显示和输出均使用全部候选。
-    canvas = _compose_canvas(frame, gray, edges, _draw_overlay(gray, candidates), elapsed_ms,
-                             len(candidates), len(candidates))
-    if not candidates:
-        detection = {
-            "status": "NO_CIRCLE", "detector": "CONTOUR_REFERENCE",
-            "center": None, "centers": [], "ellipse": None, "ellipses": [], "circle": None, "circles": [],
-            "candidate_count": 0, "group_support": 0,
-            "roi": list(FULL_FRAME_ROI),
-        }
-    else:
-        centers = [list(candidate["center"]) for candidate in candidates]
-        ellipses = [_ellipse_json(candidate["ellipse"]) for candidate in candidates]
-        circles = []
-        for candidate in candidates:
-            ellipse = candidate["ellipse"]
-            center_x, center_y = candidate["center"]
-            radius_like = min(float(ellipse[1][0]), float(ellipse[1][1])) / 2.0
-            circles.append([center_x, center_y, radius_like])
-        detection = {
-            "status": "DETECTED", "detector": "CONTOUR_REFERENCE",
-            # 兼容旧客户端：center/ellipse/circle 保留第一个候选；新客户端用复数列表。
-            "center": centers[0], "centers": centers, "ellipse": ellipses[0], "ellipses": ellipses,
-            "circle": circles[0], "circles": circles,
-            "candidate_count": len(candidates), "group_support": len(candidates),
-            "roi": list(FULL_FRAME_ROI),
-        }
-    return canvas, detection, elapsed_ms
+    canvas = _compose(frame, [sobel, binary, morph, hough_vis, overlay])
+    height, width = frame.shape[:2]
+    cv2.putText(canvas, "time:%dms" % round(elapsed_ms), (width, 2 * height + 20),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 1)
+    cv2.putText(canvas, "fps:%.4f" % (1000.0 / max(elapsed_ms, 0.001)),
+                (width, 2 * height + 60), cv2.FONT_HERSHEY_SIMPLEX,
+                0.7, (255, 255, 255), 1)
+    return canvas, _result(frame, "HOUGH_CIRCLES", circles, []), elapsed_ms
 
+
+def process(frame, method=None):
+    """The only algorithm selection point used by the ring pipeline."""
+    method = cfg.RING_DETECTOR_METHOD if method is None else method
+    if method == "contour":
+        return process_contour(frame)
+    if method == "hough":
+        return process_hough(frame)
+    raise ValueError("Unknown ring detector %r; use 'contour' or 'hough'" % method)

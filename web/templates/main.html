@@ -1,0 +1,39 @@
+
+<!doctype html>
+<html><head><meta charset="utf-8"><title>摄像头当前状态</title>
+<style>
+body{font-family:Arial,"Microsoft YaHei",sans-serif;background:#111;color:#eee;margin:0;padding:14px}
+h1{text-align:center;margin:0 0 14px}.panel{max-width:960px;margin:0 auto;background:#1d1d1d;padding:14px;border-radius:8px}
+h2{color:#5fd35f;margin:0 0 8px}h3{font-weight:normal;color:#aaa;margin:12px 0 6px}
+img{width:100%;max-width:960px;border:2px solid #555;display:block}.status{white-space:pre-wrap;background:#111;padding:9px;margin-top:10px;color:#ccc}
+.error{color:#ff7777}@media(max-width:900px){body{padding:6px}}
+</style></head>
+<body><div class="panel">
+<h1>摄像头当前状态</h1>
+<h2>{{ title }}</h2>
+<div>状态码：{{ state }}</div>
+<div>固定物理端口：{{ device }}</div>
+{% if state_code == 1 %}
+<h3>原始画面</h3><img src="/ring/video_feed">
+<h3>圆环检测画面</h3><img src="/ring/contour_feed">
+<h3>数字模型（YOLO）检测画面</h3><img src="/ring/yolo_feed">
+{% elif state_code == 2 %}
+<h3>二维码识别画面</h3><img src="/qr/video_feed">
+<div id="qr-result" class="status">正在读取识别结果...</div>
+{% elif state_code == 3 %}
+<h3>六色圆形物块识别画面</h3><img src="/color/video_feed">
+{% else %}
+<div class="status error">当前状态未启动：{{ error }}</div>
+{% endif %}
+</div>
+<script>
+let currentState={{ state_code }};
+setInterval(()=>fetch('/health').then(r=>r.json()).then(x=>{
+  if(x.state_code!==currentState){location.reload();}
+  const el=document.getElementById('qr-result');
+  if(el && x.pipeline && x.pipeline.result){
+    const q=x.pipeline.result;
+    el.textContent='识别结果：'+(q.text||'未识别到二维码')+'\n状态：'+(q.found?'已定位':'未定位')+'\n解码：'+q.decode_fps+' FPS / '+q.decode_ms+' ms';
+  }
+}).catch(()=>{}),500);
+</script></body></html>

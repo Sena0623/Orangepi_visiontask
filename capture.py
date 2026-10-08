@@ -1,18 +1,9 @@
-"""cam_demo 数据集采集工具 (独立功能, 不影响原圆环识别/YOLO 图传)
+"""Standalone dataset capture: raw MJPEG, JPEG/PNG, sessions and burst capture.
 
-用途: 用同一颗 USB 摄像头实拍采数, 供 PC 上标注并训练新的 YOLO 模型.
-运行: ./capture.sh   然后 PC 浏览器打开 http://<PI_IP>:5001/
-
-与 app.py 正式运行配置逐项对齐 (存盘对象就是 cap.read() 的原始帧):
-    摄像头节点自动识别 (camdev.py; 编号会随 USB 重新枚举漂移), 320x240, MJPG, cv2.CAP_V4L2 (失败回退默认后端), BUFFERSIZE=1,
-    auto_exposure=3 (自动曝光, 与 app.py 一样不做任何曝光控制)
-存盘图像不做缩放 / 不做裁剪 / 不叠加任何检测框或文字, 与 yolo.py 运行时
-拿到的输入帧同源 (yolo.py 再自己 letterbox 到 128x128, pad 114).
-
-默认 --save-format raw: 直存摄像头原始 MJPG 字节, 零二次编码且体积最小
-(实测 14.2 KB/帧 vs q95 重编码 18.0 KB/帧); q95|png 仅作逃生开关.
-
-注意: UVC 摄像头同一时刻只能被一个进程占用, 采集时请先停掉 app.py.
+Run ./capture.sh; defaults live in runtime_config.CAPTURE_RUNTIME.
+The camera frame is saved at its native size without crops or overlays.
+Stop main.py before capture; USB camera enumeration stays in camdev.py.
+HTTP routes/templates live in web.capture; this module owns capture/storage.
 """
 import argparse
 import json
@@ -28,34 +19,28 @@ import zipfile
 
 import cv2
 import numpy as np
-from flask import Flask, Response, jsonify, render_template_string, request, send_file
+import sys
+
+import runtime_config
+import system_config
+from image_output import encode_jpeg
+from web.capture import create_app
 
 import camdev
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("capture")
 
-app = Flask(__name__)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SESSION_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
-OVERSAT_LEVEL = 250          # 单通道 >= 该值算过曝 (与实测口径一致)
-PREVIEW_QUALITY = 80         # 只影响浏览器预览流, 与存盘质量无关
-MIN_FREE_MB = 100            # 剩余空间低于该值拒绝采集
+OVERSAT_LEVEL = runtime_config.CAPTURE_OVERSAT_LEVEL
+PREVIEW_QUALITY = runtime_config.CAPTURE_PREVIEW_QUALITY
+MIN_FREE_MB = runtime_config.CAPTURE_MIN_FREE_MB
 
-CFG = {
-    "cam": 3,          # 首选 /dev/video3, 打不开时按设备名自动换 (见 camdev.py)
-    "width": 320,
-    "height": 240,
-    "port": 5001,
-    "host": "0.0.0.0",
-    "dir": os.path.join(HERE, "datasets"),
-    "save_format": "raw",    # raw | q95 | png
-    "jpeg_quality": 95,      # 仅 q95 (以及 raw 回退) 使用
-    "preview_fps": 15,
-    "burst_interval": 1.0,   # 秒
-    "burst_max": 0,          # 连拍上限, 0 = 不限
-}
+CFG = dict(runtime_config.CAPTURE_RUNTIME)
+CFG.update(host=system_config.HOST, port=system_config.CAPTURE_PORT)
+CFG["dir"] = os.path.join(HERE, CFG["dir"])
 
 
 # ---------------- V4L2 小工具 ----------------
@@ -400,8 +385,7 @@ class Session:
             "auto_exposure": meta_extra.get("auto_exposure"),
             "gain": meta_extra.get("gain"),
             "v4l2_controls": meta_extra.get("v4l2_controls"),
-            "note": ("图像为 cap.read() 原始 320x240 帧, 未缩放/未裁剪/未叠加; "
-                     "训练建议 imgsz=128 且 letterbox pad=114 (与 yolo.py 部署一致)"),
+            "note": "图像为 cap.read() 原始帧，未缩放/未裁剪/未叠加；模型输入尺寸以 yolo.py 的模型契约为准",
         }
         self._write_meta()
 
@@ -462,7 +446,7 @@ def encode_bgr(bgr, fmt):
     if fmt == "png":
         ok, buf = cv2.imencode(".png", bgr)
     else:
-        ok, buf = cv2.imencode(".jpg", bgr, [cv2.IMWRITE_JPEG_QUALITY, CFG["jpeg_quality"]])
+        return encode_jpeg(bgr, CFG["jpeg_quality"])
     if not ok:
         return None
     return buf.tobytes()
@@ -531,10 +515,10 @@ def preview_loop():
             canvas = bgr.copy()
             cv2.putText(canvas, "#%06d lum=%.1f over=%.1f%%" % (cam.frame_id, brightness, oversat),
                         (4, 12), cv2.FONT_HERSHEY_SIMPLEX, 0.35, (0, 255, 0), 1, cv2.LINE_AA)
-            ok, buf = cv2.imencode(".jpg", canvas, [cv2.IMWRITE_JPEG_QUALITY, PREVIEW_QUALITY])
-            if ok:
+            jpeg = encode_jpeg(canvas, PREVIEW_QUALITY)
+            if jpeg is not None:
                 with PREVIEW_LOCK:
-                    PREVIEW["jpeg"] = buf.tobytes()
+                    PREVIEW["jpeg"] = jpeg
                     PREVIEW["brightness"] = round(brightness, 1)
                     PREVIEW["oversat"] = round(oversat, 2)
                     PREVIEW["frame_id"] = cam.frame_id
@@ -570,90 +554,13 @@ def burst_loop():
         time.sleep(0.05)
 
 
-# ---------------- 页面 ----------------
-INDEX_HTML = """
-<!doctype html><html><head><meta charset="utf-8"><title>cam_demo 数据集采集</title>
-<style>
-body{font-family:monospace;background:#111;color:#0f0;text-align:center;margin:0;padding:8px}
-img{border:2px solid #0f0;max-width:100%;display:block;margin:0 auto}
-.row{display:flex;gap:12px;justify-content:center;align-items:flex-start;flex-wrap:wrap}
-.col{flex:1 1 340px;max-width:560px;text-align:left}
-h2{margin:8px 0}h3{margin:6px 0;font-weight:normal;color:#9f9}
-input{background:#000;color:#0f0;border:1px solid #0f0;font-family:monospace;padding:2px}
-button{background:#000;color:#0f0;border:1px solid #0f0;font-family:monospace;padding:4px 8px;cursor:pointer}
-button:hover{background:#033}
-a{color:#0f0}
-b{color:#ff0}
-#err{color:#f55}
-</style>
-</head><body>
-<h2>cam_demo 数据集采集 (与线上推理同参)</h2>
-<p>预览叠加的文字只在预览流上, 存盘图像不含任何叠加 (不缩放/不裁剪)</p>
-<div class="row">
-  <div class="col" style="text-align:center">
-    <img src="/preview_feed" />
-  </div>
-  <div class="col">
-    <h3>会话 / 统计</h3>
-    <p>当前会话: <b id="sess">-</b> | 已采集 <b id="cnt">0</b> 帧 | 格式 <b id="fmt">-</b></p>
-    <p>目录: <span id="dir">-</span></p>
-    <p>采集参数: <span id="caminfo">-</span></p>
-    <p>平均亮度 <b id="lum">-</b>/255 | 过曝 <b id="ov">-</b>% | 采帧 <b id="fps">-</b> fps (预览)</p>
-    <p>曝光 <span id="exp">-</span> | 剩余空间 <b id="disk">-</b> MB</p>
-    <h3>操作</h3>
-    <p><button onclick="cap()">采集一帧</button>
-       <button id="bbtn" onclick="toggleBurst()">开始连拍</button>
-       间隔 <input id="iv" size="4" value="1.0"> 秒</p>
-    <p>新会话名 <input id="name" size="18" placeholder="留空=时间戳">
-       <button onclick="newSession()">新建会话</button></p>
-    <p><a href="/download">下载当前会话 zip</a> | <a href="/snapshot">snapshot</a> |
-       <a href="/state">/state</a> | <a href="/preview_feed">preview_feed</a></p>
-    <p id="msg"></p>
-    <p id="err"></p>
-  </div>
-</div>
-<p id="s">loading...</p>
-<script>
-function post(u,b){return fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b||{})}).then(r=>r.json())}
-function msg(t,e){document.getElementById('msg').innerText=t||'';document.getElementById('err').innerText=e||''}
-function cap(){post('/capture').then(j=>{msg(j.ok?('已保存 '+j.file+' ('+j.format+', '+j.bytes+' B)'):'',j.ok?'':j.error);refresh()})}
-function newSession(){post('/session',{name:document.getElementById('name').value}).then(j=>{msg(j.ok?('新会话 '+j.session):'',j.ok?'':j.error);refresh()})}
-function toggleBurst(){
-  var on=document.getElementById('bbtn').innerText.indexOf('开始')>=0;
-  post('/burst',{on:on,interval:parseFloat(document.getElementById('iv').value)||1}).then(j=>{refresh()})
-}
-function refresh(){
-  fetch('/state').then(r=>r.json()).then(j=>{
-    document.getElementById('sess').innerText=j.session||'-';
-    document.getElementById('cnt').innerText=j.count;
-    document.getElementById('fmt').innerText=j.save_format+(j.raw_mode?' (直存原始MJPG)':'');
-    document.getElementById('dir').innerText=j.dir||'-';
-    document.getElementById('caminfo').innerText=j.width+'x'+j.height+' MJPG @'+(j.negotiated_fps||'-')+'fps, 设备 '+j.device;
-    document.getElementById('lum').innerText=j.brightness_mean;
-    document.getElementById('ov').innerText=j.oversat_pct;
-    document.getElementById('fps').innerText=j.measured_fps;
-    document.getElementById('exp').innerText='auto_exposure='+j.auto_exposure+' gain='+j.gain;
-    document.getElementById('disk').innerText=j.disk_free_mb;
-    document.getElementById('bbtn').innerText=j.burst_on?'停止连拍':'开始连拍';
-    var e=j.last_error||'';
-    if(!j.ok&&j.cam_error)e=(e?e+' | ':'')+j.cam_error;
-    if(!j.ok){msg('',e||'摄像头未就绪')}else{document.getElementById('err').innerText=''}
-    document.getElementById('s').innerText=JSON.stringify(j);
-  })
-}
-refresh();setInterval(refresh,1000);
-</script>
-</body></html>
-"""
+# ---------------- 抓拍服务接口（无 HTTP 依赖） ----------------
+def get_preview():
+    with PREVIEW_LOCK:
+        return PREVIEW["jpeg"]
 
 
-@app.route("/")
-def index():
-    return render_template_string(INDEX_HTML)
-
-
-@app.route("/state")
-def state():
+def get_state():
     with SESSION_LOCK:
         session = SESSION
     with PREVIEW_LOCK:
@@ -669,7 +576,7 @@ def state():
         sessions = []
     with BURST_LOCK:
         burst_on = BURST["on"]
-    return jsonify(
+    return dict(
         ok=bool(cam and cam.opened and cam.latest_bgr is not None),
         cam_opened=bool(cam and cam.opened),
         cam_error=cam.last_error if cam else "摄像头未初始化",
@@ -699,42 +606,20 @@ def state():
     )
 
 
-@app.route("/preview_feed")
-def preview_feed():
-    def gen():
-        while True:
-            with PREVIEW_LOCK:
-                jpg = PREVIEW["jpeg"]
-            if jpg is None:
-                time.sleep(0.05)
-                continue
-            yield (b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + jpg + b"\r\n")
-            time.sleep(max(0, 1.0 / max(1, CFG["preview_fps"]) - 0.005))
-    return Response(gen(), mimetype="multipart/x-mixed-replace; boundary=frame")
-
-
-@app.route("/snapshot")
-def snapshot():
+def snapshot_data():
     _, bgr, raw = cam.get_snapshot() if cam else (0, None, None)
     fmt = CFG["save_format"]
     if fmt == "raw" and raw is not None:
-        return Response(raw, mimetype="image/jpeg")
+        return raw, "image/jpeg", 200
     if bgr is None:
-        return "no frame yet", 503
+        return "no frame yet", "text/plain", 503
     data = encode_bgr(bgr, "png" if fmt == "png" else "q95")
     if data is None:
-        return "encode failed", 500
-    return Response(data, mimetype="image/png" if fmt == "png" else "image/jpeg")
+        return "encode failed", "text/plain", 500
+    return data, "image/png" if fmt == "png" else "image/jpeg", 200
 
 
-@app.route("/capture", methods=["POST"])
-def capture():
-    return jsonify(do_capture("manual"))
-
-
-@app.route("/burst", methods=["POST"])
-def burst():
-    body = request.get_json(silent=True) or {}
+def update_burst(body):
     with BURST_LOCK:
         if "interval" in body:
             try:
@@ -747,21 +632,10 @@ def burst():
                 BURST["done"] = 0
         out = {"burst_on": BURST["on"], "burst_interval": CFG["burst_interval"]}
     log.info("[burst] %s (间隔 %.2fs)", "开始" if out["burst_on"] else "停止", out["burst_interval"])
-    return jsonify(out)
+    return out
 
 
-@app.route("/session", methods=["POST"])
-def session():
-    body = request.get_json(silent=True) or {}
-    s, err = new_session(body.get("name"))
-    if s is None:
-        return jsonify(ok=False, error=err), 409
-    return jsonify(ok=True, session=s.name, dir=s.dir, count=s.count)
-
-
-@app.route("/download")
-def download():
-    name = request.args.get("session")
+def download_session(name=None):
     with SESSION_LOCK:
         session = SESSION
     if name:
@@ -791,29 +665,29 @@ def download():
                 n += 1
     log.info("打包下载: %s -> %s (%d 个文件, %.1f MB)",
              name, tmp.name, n, os.path.getsize(tmp.name) / 1e6)
-    return send_file(tmp.name, as_attachment=True, download_name="%s.zip" % name,
-                     mimetype="application/zip")
+    return {"path": tmp.name, "name": "%s.zip" % name}, 200
 
 
 def parse_args():
     p = argparse.ArgumentParser(description="cam_demo 数据集采集 (与线上推理同参)")
-    p.add_argument("--cam", type=int, default=3,
+    p.add_argument("--cam", type=int, default=CFG["cam"],
                    help="首选设备号 (不存在时自动按设备名找 USB 摄像头)")
-    p.add_argument("--width", type=int, default=320)
-    p.add_argument("--height", type=int, default=240)
-    p.add_argument("--port", type=int, default=5001)
-    p.add_argument("--host", default="0.0.0.0")
-    p.add_argument("--dir", default="datasets", help="数据集根目录 (相对本目录)")
-    p.add_argument("--save-format", choices=("raw", "q95", "png"), default="raw",
+    p.add_argument("--width", type=int, default=CFG["width"])
+    p.add_argument("--height", type=int, default=CFG["height"])
+    p.add_argument("--port", type=int, default=CFG["port"])
+    p.add_argument("--host", default=CFG["host"])
+    p.add_argument("--dir", default=CFG["dir"], help="数据集根目录 (相对本目录)")
+    p.add_argument("--save-format", choices=("raw", "q95", "png"), default=CFG["save_format"],
                    help="raw=直存摄像头原始 MJPG 字节 (推荐); q95=重编码 JPEG; png=无损")
-    p.add_argument("--jpeg-quality", type=int, default=95, help="仅 save-format=q95 使用")
-    p.add_argument("--preview-fps", type=int, default=15)
-    p.add_argument("--burst-interval", type=float, default=1.0, help="连拍间隔秒")
-    p.add_argument("--burst-max", type=int, default=0, help="连拍上限帧数, 0=不限")
+    p.add_argument("--jpeg-quality", type=int, default=CFG["jpeg_quality"], help="仅 save-format=q95 使用")
+    p.add_argument("--preview-fps", type=int, default=CFG["preview_fps"])
+    p.add_argument("--burst-interval", type=float, default=CFG["burst_interval"], help="连拍间隔秒")
+    p.add_argument("--burst-max", type=int, default=CFG["burst_max"], help="连拍上限帧数, 0=不限")
     return p.parse_args()
 
 
 cam = None
+app = create_app(sys.modules[__name__])
 
 
 def main():

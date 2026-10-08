@@ -1,13 +1,12 @@
 """Generic STM32 serial sender with USB reconnect support."""
-import os
 import struct
 import threading
 
 import serial
 
+import system_config
 
-_SERIAL_PORT = os.environ.get("STM32_SERIAL_PORT", "/dev/ttyUSB0")
-_SERIAL_BAUDRATE = int(os.environ.get("STM32_SERIAL_BAUD", "115200"))
+
 _FRAME_HEADER = bytes((0xAA, 0x55))
 _TASK_ITEM_RANGES = {1: (1, 6), 2: (1, 3)}
 _serial = None
@@ -18,8 +17,8 @@ def _get_serial():
     global _serial
     if _serial is None or not _serial.is_open:
         _serial = serial.Serial(
-            port=_SERIAL_PORT,
-            baudrate=_SERIAL_BAUDRATE,
+            port=system_config.STM32_SERIAL_PORT,
+            baudrate=system_config.STM32_SERIAL_BAUD,
             bytesize=serial.EIGHTBITS,
             parity=serial.PARITY_NONE,
             stopbits=serial.STOPBITS_ONE,
@@ -42,7 +41,9 @@ def uart(item_id, x_mm, y_mm, task_id=1):
     """Send one result using the common 8-byte STM32 packet.
 
     Packet format: ``AA 55 task_id item_id x_low x_high y_low y_high``.
-    Task 1 accepts item IDs 1..6; task 2 accepts item IDs 1..3.
+    Task 1 accepts item IDs 1..6 (millimeter offsets); task 2 accepts IDs
+    1..3 (current-frame pixel offsets). x_mm/y_mm argument names remain
+    available for older callers; the wire values are signed int16.
     If USB-TTL is unplugged, the failed handle is discarded and the next
     send retries once with a newly opened ``/dev/ttyUSB0`` connection.
     """

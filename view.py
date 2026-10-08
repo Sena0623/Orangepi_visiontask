@@ -4,7 +4,7 @@ import os
 import threading
 import time
 
-import cv2
+from image_output import encode_jpeg
 
 log = logging.getLogger("view")
 
@@ -50,10 +50,8 @@ class LatestFrameView(threading.Thread):
             self._last_frame_id = frame_id
             try:
                 canvas, extra, render_ms = self.render_frame(frame)
-                ok, buffer = cv2.imencode(
-                    ".jpg", canvas, [cv2.IMWRITE_JPEG_QUALITY, self.jpeg_quality]
-                )
-                if not ok:
+                jpeg = encode_jpeg(canvas, self.jpeg_quality)
+                if jpeg is None:
                     raise RuntimeError("JPEG编码失败")
             except Exception as exc:
                 self.error = str(exc)
@@ -62,7 +60,7 @@ class LatestFrameView(threading.Thread):
                 continue
 
             with self.lock:
-                self.jpeg = buffer.tobytes()
+                self.jpeg = jpeg
                 self.render_ms = render_ms
                 self.extra = dict(extra)
                 self._count += 1

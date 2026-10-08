@@ -7,6 +7,8 @@ import time
 import cv2
 import numpy as np
 
+from image_output import encode_jpeg
+
 log = logging.getLogger("camera")
 
 
@@ -23,6 +25,7 @@ class CameraSession:
         self.height = settings["height"]
         self.capture_width = settings.get("capture_width", self.width)
         self.capture_height = settings.get("capture_height", self.height)
+        self.resize_output = (self.capture_width, self.capture_height) != (self.width, self.height)
         self.requested_fps = settings["capture_fps"]
         self.calibration = calibration
         self.undistort_maps = None
@@ -190,7 +193,7 @@ class CameraSession:
                 frame = cv2.remap(
                     frame, map_x, map_y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT
                 )
-            if frame.shape[1] != self.width or frame.shape[0] != self.height:
+            if self.resize_output and frame.shape[1::-1] != (self.width, self.height):
                 frame = cv2.resize(
                     frame, (self.width, self.height), interpolation=cv2.INTER_AREA
                 )
@@ -224,14 +227,12 @@ class CameraSession:
         _, frame = self.get_frame()
         if frame is None:
             return None
-        ok, buffer = cv2.imencode(
-            ".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, quality]
-        )
-        return buffer.tobytes() if ok else None
+        return encode_jpeg(frame, quality)
 
     def status(self):
         with self.lock:
             has_frame = self.latest is not None
+            output_size = [self.latest.shape[1], self.latest.shape[0]] if has_frame else [self.width, self.height]
         return {
             "name": self.name,
             "purpose": self.purpose,
@@ -243,7 +244,7 @@ class CameraSession:
             "negotiated_fps": round(self.negotiated_fps, 1),
             "capture_fps": round(self.capture_fps, 1),
             "capture_resolution": [int(self.negotiated_width), int(self.negotiated_height)],
-            "output_resolution": [self.width, self.height],
+            "output_resolution": output_size,
             "reconnects": self.reconnects,
             "error": self.error,
             "undistort": self.calibration is not None,

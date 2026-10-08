@@ -1,6 +1,5 @@
 """状态 0x03：六色圆形物块识别。"""
 import logging
-import os
 import time
 
 import cv2
@@ -10,12 +9,9 @@ import runtime_config
 import system_config
 from camera import CameraSession
 from view import LatestFrameView
+from stm32_serial import close_uart, uart
 
 log = logging.getLogger("color_pipeline")
-
-TASK1_TARGET_CENTER = (154, 117)
-TASK1_MM_PER_PIXEL = 98.0 / 112.0
-TASK1_LOCK_RADIUS = 15
 
 
 def openmv_lab_to_opencv_bounds(threshold):
@@ -146,10 +142,10 @@ class ColorPipeline:
         for contour in contours:
             area = cv2.contourArea(contour)
             x, y, width, height = cv2.boundingRect(contour)
-            if width <= 0 or height <= 0 or area < runtime_config.COLOR_AREA_THRESHOLD:
+            if width <= 0 or height <= 0 or area < runtime_config.COLOR_AREA_THRESHOLD_MIN or area > runtime_config.COLOR_AREA_THRESHOLD_MAX:
                 continue
             pixel_count = cv2.countNonZero(mask[y:y + height, x:x + width])
-            if pixel_count < runtime_config.COLOR_PIXELS_THRESHOLD:
+            if pixel_count < runtime_config.COLOR_PIXELS_THRESHOLD_MIN or pixel_count > runtime_config.COLOR_PIXELS_THRESHOLD_MAX:
                 continue
             aspect = min(width, height) / float(max(width, height))
             fill = pixel_count / float(width * height)
@@ -185,7 +181,7 @@ class ColorPipeline:
         if not stable_objects:
             return
 
-        target_x, target_y = TASK1_TARGET_CENTER
+        target_x, target_y = runtime_config.TASK1_TARGET_CENTER
         item = min(
             stable_objects,
             key=lambda value: (
@@ -197,14 +193,14 @@ class ColorPipeline:
         center_x, center_y = item["center"]
         dx = center_x - target_x
         dy = center_y - target_y
-        if dx * dx + dy * dy <= TASK1_LOCK_RADIUS ** 2:
+        if dx * dx + dy * dy <= runtime_config.TASK1_LOCK_RADIUS ** 2:
             x_mm, y_mm = 0, 0
         else:
-            x_mm = round(dx * TASK1_MM_PER_PIXEL)
-            y_mm = round(-dy * TASK1_MM_PER_PIXEL)
+            x_mm = round(dx * runtime_config.TASK1_MM_PER_PIXEL)
+            y_mm = round(-dy * runtime_config.TASK1_MM_PER_PIXEL)
 
         try:
-            uart(color_id, x_mm, y_mm)
+            uart(color_id, x_mm, y_mm, task_id=1)
         except Exception as exc:
             now = time.monotonic()
             last_error = getattr(self, "_last_uart_error_time", 0.0)
@@ -278,3 +274,4 @@ class ColorPipeline:
             self.display_view.stop()
         self.display_view = None
         self.camera.stop()
+        close_uart()

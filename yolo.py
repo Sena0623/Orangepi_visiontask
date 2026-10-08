@@ -1,7 +1,7 @@
 """YOLO26n ONNX 推理 (纯 cv2.dnn, 不需要 onnxruntime/torch/onnx).
 
 模型契约 (已用 onnx 解析 + cv2.dnn 实测确认):
-    Ultralytics YOLO26n detect, 3 类, 输入固定 1x3x128x128;
+    Ultralytics YOLO26n detect, 3 类, 输入固定 1x3x320x320;
     output0 = 1x7x2100, 转置成 (2100, 7) 后:
         前 4 列 = cx, cy, w, h (单位是 320px 输入图的像素)
         后 3 列 = 已过 sigmoid 的类别概率
@@ -87,7 +87,7 @@ class Yolo:
         keep = confs > CONF_THRES
         if not keep.any():
             return []
-        boxes = pred[keep, :4]                    # cx, cy, w, h (128px 输入图单位)
+        boxes = pred[keep, :4]                    # cx, cy, w, h (320px 输入图单位)
         confs, cls_ids = confs[keep], cls_ids[keep]
 
         # 去掉 letterbox 影响, 映射回原帧像素
@@ -212,6 +212,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
-
-

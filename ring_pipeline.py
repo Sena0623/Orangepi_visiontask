@@ -12,11 +12,9 @@ import yolo
 from camera import CameraSession
 from view import LatestFrameView
 from stm32_serial import close_uart, uart
+from image_output import encode_jpeg
 
 log = logging.getLogger("ring_pipeline")
-RING_MM_PER_PIXEL = 0.57
-TASK2_NUMBER_ID = 1   # 手动指定要发送的数字对象编号：1、2 或 3
-RING_INDEX = 0        # 手动指定圆环索引：0 表示第一个候选圆环
 
 
 class RingPipeline:
@@ -32,7 +30,6 @@ class RingPipeline:
         self.contour_view = None
         self.yolo_view = None
         self.yolo_model = None
-        self._number_history = []
         self._last_uart_error_time = 0.0
         self._raw_overlay_jpeg = None
         self._raw_overlay_lock = threading.Lock()
@@ -66,21 +63,28 @@ class RingPipeline:
             self.stop()
             raise
 
-    def _send_task2_ring_center(self, detection):
+    @staticmethod
+    def target_center(frame_shape):
+        """Shared center for both the display marker and task-2 pixel offsets."""
+        height, width = frame_shape[:2]
+        ratio_x, ratio_y = runtime_config.RING_TARGET_CENTER_RATIO
+        return width * ratio_x, height * ratio_y
+
+    def _send_task2_ring_center(self, detection, frame_shape):
         """Send the selected ring center as task-2 coordinates."""
-        centers = detection.get("centers", [])
+        centers = detection["centers"]
         if not centers:
             return
-        if RING_INDEX < 0 or RING_INDEX >= len(centers):
+        if runtime_config.RING_INDEX < 0 or runtime_config.RING_INDEX >= len(centers):
             return
 
-        center_x, center_y = centers[RING_INDEX]
-        target_x, target_y = runtime_config.VISION_TARGET_CENTER
-        x_mm = round((center_x - target_x) * 1)
-        y_mm = round(-(center_y - target_y) * 1)
+        center_x, center_y = centers[runtime_config.RING_INDEX]
+        target_x, target_y = self.target_center(frame_shape)
+        x_px = round(center_x - target_x)
+        y_px = round(-(center_y - target_y))
 
         try:
-            uart(TASK2_NUMBER_ID, x_mm, y_mm, task_id=2)
+            uart(runtime_config.TASK2_NUMBER_ID, x_px, y_px, task_id=2)
         except Exception as exc:
             now = time.monotonic()
             if now - self._last_uart_error_time >= 5.0:
@@ -90,35 +94,23 @@ class RingPipeline:
     def _update_raw_overlay(self, frame):
         """Draw the configurable target center on the raw camera stream."""
         canvas = frame.copy()
-        base_width, base_height = runtime_config.VISION_BASE_SIZE
-        target_x, target_y = runtime_config.VISION_TARGET_CENTER
-        frame_height, frame_width = frame.shape[:2]
-        guide_center = (
-            int(round(target_x * frame_width / float(base_width))),
-            int(round(target_y * frame_height / float(base_height))),
-        )
-        guide_radius = max(
-            1,
-            int(round(
-                runtime_config.STABILITY_TOLERANCE
-                * min(frame_width / float(base_width), frame_height / float(base_height))
-            )),
-        )
+        target_x, target_y = self.target_center(frame.shape)
+        guide_center = (int(round(target_x)), int(round(target_y)))
+        guide_radius = runtime_config.RING_CENTER_MARKER_RADIUS
         guide_color = (0, 255, 255)
         cv2.circle(canvas, guide_center, guide_radius, guide_color, 1)
         cv2.drawMarker(canvas, guide_center, guide_color, cv2.MARKER_CROSS, 14, 2, cv2.LINE_AA)
-        encoded, buffer = cv2.imencode(
-            ".jpg", canvas,
-            [cv2.IMWRITE_JPEG_QUALITY, runtime_config.RING_RUNTIME["jpeg_quality"]],
-        )
-        if encoded:
-            with self._raw_overlay_lock:
-                self._raw_overlay_jpeg = buffer.tobytes()
+        jpeg = encode_jpeg(canvas, runtime_config.RING_RUNTIME["jpeg_quality"])
+        if jpeg is None:
+            raise RuntimeError("Center overlay JPEG encoding failed")
+        with self._raw_overlay_lock:
+            self._raw_overlay_jpeg = jpeg
 
     def _render_contour(self, frame):
         started = time.perf_counter()
         self._update_raw_overlay(frame)
         canvas, detection, _ = detector.process(frame)
+        self._send_task2_ring_center(detection, frame.shape)
         elapsed_ms = (time.perf_counter() - started) * 1000.0
         return canvas, {
             "detector": detection["detector"],
@@ -132,10 +124,6 @@ class RingPipeline:
     def _render_yolo(self, frame):
         started = time.perf_counter()
         canvas, detections, _ = self.yolo_model.process(frame)
-
-        # YOLO 只负责保持数字识别画面；串口发送使用圆环检测得到的圆心。
-        _, ring_detection, _ = detector.process(frame)
-        self._send_task2_ring_center(ring_detection)
 
         elapsed_ms = (time.perf_counter() - started) * 1000.0
         return canvas, {"detections": len(detections)}, elapsed_ms
@@ -172,7 +160,6 @@ class RingPipeline:
         self.contour_view = None
         self.yolo_view = None
         self.yolo_model = None
-        self._number_history = []
         self.camera.stop()
         with self._raw_overlay_lock:
             self._raw_overlay_jpeg = None

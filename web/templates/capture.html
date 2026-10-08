@@ -1,0 +1,73 @@
+
+<!doctype html><html><head><meta charset="utf-8"><title>cam_demo 数据集采集</title>
+<style>
+body{font-family:monospace;background:#111;color:#0f0;text-align:center;margin:0;padding:8px}
+img{border:2px solid #0f0;max-width:100%;display:block;margin:0 auto}
+.row{display:flex;gap:12px;justify-content:center;align-items:flex-start;flex-wrap:wrap}
+.col{flex:1 1 340px;max-width:560px;text-align:left}
+h2{margin:8px 0}h3{margin:6px 0;font-weight:normal;color:#9f9}
+input{background:#000;color:#0f0;border:1px solid #0f0;font-family:monospace;padding:2px}
+button{background:#000;color:#0f0;border:1px solid #0f0;font-family:monospace;padding:4px 8px;cursor:pointer}
+button:hover{background:#033}
+a{color:#0f0}
+b{color:#ff0}
+#err{color:#f55}
+</style>
+</head><body>
+<h2>cam_demo 数据集采集 (与线上推理同参)</h2>
+<p>预览叠加的文字只在预览流上, 存盘图像不含任何叠加 (不缩放/不裁剪)</p>
+<div class="row">
+  <div class="col" style="text-align:center">
+    <img src="/preview_feed" />
+  </div>
+  <div class="col">
+    <h3>会话 / 统计</h3>
+    <p>当前会话: <b id="sess">-</b> | 已采集 <b id="cnt">0</b> 帧 | 格式 <b id="fmt">-</b></p>
+    <p>目录: <span id="dir">-</span></p>
+    <p>采集参数: <span id="caminfo">-</span></p>
+    <p>平均亮度 <b id="lum">-</b>/255 | 过曝 <b id="ov">-</b>% | 采帧 <b id="fps">-</b> fps (预览)</p>
+    <p>曝光 <span id="exp">-</span> | 剩余空间 <b id="disk">-</b> MB</p>
+    <h3>操作</h3>
+    <p><button onclick="cap()">采集一帧</button>
+       <button id="bbtn" onclick="toggleBurst()">开始连拍</button>
+       间隔 <input id="iv" size="4" value="1.0"> 秒</p>
+    <p>新会话名 <input id="name" size="18" placeholder="留空=时间戳">
+       <button onclick="newSession()">新建会话</button></p>
+    <p><a href="/download">下载当前会话 zip</a> | <a href="/snapshot">snapshot</a> |
+       <a href="/state">/state</a> | <a href="/preview_feed">preview_feed</a></p>
+    <p id="msg"></p>
+    <p id="err"></p>
+  </div>
+</div>
+<p id="s">loading...</p>
+<script>
+function post(u,b){return fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b||{})}).then(r=>r.json())}
+function msg(t,e){document.getElementById('msg').innerText=t||'';document.getElementById('err').innerText=e||''}
+function cap(){post('/capture').then(j=>{msg(j.ok?('已保存 '+j.file+' ('+j.format+', '+j.bytes+' B)'):'',j.ok?'':j.error);refresh()})}
+function newSession(){post('/session',{name:document.getElementById('name').value}).then(j=>{msg(j.ok?('新会话 '+j.session):'',j.ok?'':j.error);refresh()})}
+function toggleBurst(){
+  var on=document.getElementById('bbtn').innerText.indexOf('开始')>=0;
+  post('/burst',{on:on,interval:parseFloat(document.getElementById('iv').value)||1}).then(j=>{refresh()})
+}
+function refresh(){
+  fetch('/state').then(r=>r.json()).then(j=>{
+    document.getElementById('sess').innerText=j.session||'-';
+    document.getElementById('cnt').innerText=j.count;
+    document.getElementById('fmt').innerText=j.save_format+(j.raw_mode?' (直存原始MJPG)':'');
+    document.getElementById('dir').innerText=j.dir||'-';
+    document.getElementById('caminfo').innerText=j.width+'x'+j.height+' MJPG @'+(j.negotiated_fps||'-')+'fps, 设备 '+j.device;
+    document.getElementById('lum').innerText=j.brightness_mean;
+    document.getElementById('ov').innerText=j.oversat_pct;
+    document.getElementById('fps').innerText=j.measured_fps;
+    document.getElementById('exp').innerText='auto_exposure='+j.auto_exposure+' gain='+j.gain;
+    document.getElementById('disk').innerText=j.disk_free_mb;
+    document.getElementById('bbtn').innerText=j.burst_on?'停止连拍':'开始连拍';
+    var e=j.last_error||'';
+    if(!j.ok&&j.cam_error)e=(e?e+' | ':'')+j.cam_error;
+    if(!j.ok){msg('',e||'摄像头未就绪')}else{document.getElementById('err').innerText=''}
+    document.getElementById('s').innerText=JSON.stringify(j);
+  })
+}
+refresh();setInterval(refresh,1000);
+</script>
+</body></html>
