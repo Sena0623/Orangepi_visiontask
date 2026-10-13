@@ -10,7 +10,7 @@ RING_CAMERA_DEVICE = (
 )
 QR_CAMERA_DEVICE = (
     "/dev/v4l/by-path/"
-    "platform-xhci-hcd.0.auto-usb-0:1:1.0-video-index0"
+    "platform-fd880000.usb-usb-0:1:1.0-video-index0"
 )
 
 HOST = "0.0.0.0"

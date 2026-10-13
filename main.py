@@ -42,9 +42,9 @@ def _run_http(host, port):
 def main():
     args = parse_args()
     cv2.setNumThreads(system_config.OPENCV_THREADS)
-    log.info("默认状态：0x%02X", runtime_config.DEFAULT_STATE)
+    log.info("启动状态：0x%02X（扫码显示）", runtime_config.SCAN_STATE)
 
-    controller.start()
+    controller.start(initial_state=runtime_config.SCAN_STATE)
     http_thread = threading.Thread(
         target=_run_http,
         args=(args.host, args.port),

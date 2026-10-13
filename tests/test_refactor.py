@@ -11,6 +11,7 @@ import zipfile
 
 import cv2
 import numpy as np
+from PySide6.QtCore import Qt
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import camera
@@ -618,7 +619,7 @@ class QtWindowTests(unittest.TestCase):
             set_state=lambda value: None,
             stop=lambda: None,
         )
-        return QtVisionWindow(controller)
+        return QtVisionWindow(controller, mode="debug")
 
     def test_state_button_labels_and_ring_frame_mapping(self):
         jpeg = encode_jpeg(np.zeros((20, 30, 3), np.uint8), 80)
@@ -647,11 +648,290 @@ class QtWindowTests(unittest.TestCase):
             set_state=lambda value: (_ for _ in ()).throw(RuntimeError('switch failed')),
             stop=lambda: None,
         )
-        window = QtVisionWindow(controller)
+        window = QtVisionWindow(controller, mode="debug")
         self.addCleanup(window.close)
         window.select_state(cfg.STATE_QR)
         self.assertIn('切换失败', window.error_label.text())
         self.assertFalse(any(button.isChecked() for button in window._buttons.values()))
+
+class FakeStateController:
+    """One pipeline at a time; a fresh QR pipeline starts with an empty result."""
+
+    def __init__(self, state=cfg.STATE_QR):
+        self.state = state
+        self.calls = []
+        self.qr_text = ""
+        self.fail_set_state = False
+        self.jpeg = encode_jpeg(np.zeros((20, 30, 3), np.uint8), 80)
+        self.pipeline = self._make_pipeline()
+
+    def _make_pipeline(self):
+        self.qr_text = ""
+        jpeg = self.jpeg
+        return SimpleNamespace(
+            result_json=lambda: {"text": self.qr_text},
+            display_jpeg=lambda: jpeg,
+            main_jpeg=lambda: jpeg,
+            contour_jpeg=lambda: jpeg,
+            status=lambda: {"camera": {"output_resolution": [30, 20], "reconnects": 0}},
+        )
+
+    def status(self):
+        return {
+            "state_code": self.state,
+            "active": self.pipeline is not None,
+            "error": "",
+            "pipeline": self.pipeline.status() if self.pipeline else {},
+        }
+
+    def get_pipeline(self):
+        return self.pipeline
+
+    def set_state(self, state):
+        self.calls.append(("set_state", state))
+        if self.pipeline is not None and self.state == state:
+            return
+        self.pipeline = None
+        self.state = state
+        if self.fail_set_state:
+            raise RuntimeError("switch failed")
+        self.pipeline = self._make_pipeline()
+
+    def stop(self):
+        self.calls.append(("stop",))
+        self.pipeline = None
+
+
+class ScanModeWindowTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from PySide6.QtWidgets import QApplication
+        cls.qt_app = QApplication.instance() or QApplication([])
+
+    def make_window(self, mode="scan", state=cfg.STATE_QR):
+        from qt_window import QtVisionWindow
+        controller = FakeStateController(state)
+        window = QtVisionWindow(controller, mode=mode)
+        self.addCleanup(window.close)
+        window.resize(800, 480)
+        window.show()
+        return window, controller
+
+    def press(self, target, pos):
+        from PySide6.QtCore import QPoint
+        from PySide6.QtTest import QTest
+        QTest.mousePress(target, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(*pos))
+
+    def release(self, target, pos):
+        from PySide6.QtCore import QPoint
+        from PySide6.QtTest import QTest
+        QTest.mouseRelease(target, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(*pos))
+
+    def move(self, target, pos):
+        from PySide6.QtCore import QEvent, QPoint, QPointF
+        from PySide6.QtGui import QMouseEvent
+        from PySide6.QtWidgets import QApplication
+        event = QMouseEvent(
+            QEvent.Type.MouseMove,
+            QPointF(*pos),
+            QPointF(target.mapToGlobal(QPoint(*pos))),
+            Qt.MouseButton.NoButton,
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+        QApplication.sendEvent(target, event)
+
+    def test_starts_in_scan_mode_with_white_page_and_hidden_controls(self):
+        window, _ = self.make_window()
+        self.assertIs(window._stack.currentWidget(), window._scan_page)
+        self.assertFalse(window._debug_page.isVisible())
+        image = window._scan_page.grab().toImage()
+        self.assertEqual(image.pixelColor(2, 2).name(), "#ffffff")
+        self.assertEqual(image.pixelColor(400, 240).name(), "#ffffff")
+
+    def test_scan_text_keeps_last_valid_result_and_replaces_with_new_one(self):
+        window, controller = self.make_window()
+        window.refresh()
+        self.assertEqual(window._scan_page.text(), "")
+        controller.pipeline.result_json = lambda: {"text": "123456"}
+        window.refresh()
+        self.assertEqual(window._scan_page.text(), "123456")
+        controller.pipeline.result_json = lambda: {"text": ""}
+        window.refresh()
+        self.assertEqual(window._scan_page.text(), "123456")
+        controller.pipeline.result_json = lambda: {"text": "HELLO-世界"}
+        window.refresh()
+        self.assertEqual(window._scan_page.text(), "HELLO-世界")
+
+    def test_overflowing_scan_text_is_truncated_inside_800_by_480_page(self):
+        from PySide6.QtCore import QRect
+        from PySide6.QtGui import QFontMetrics
+        from qt_window import SCAN_TEXT_FLAGS
+        window, _ = self.make_window()
+        window._scan_page.set_text("ABCDEFGHIJ" * 400)
+        rect = QRect(16, 16, 800 - 32, 480 - 32)
+        font, text = window._scan_page._fit_text(rect)
+        self.assertGreaterEqual(font.pixelSize(), 24)
+        bounds = QFontMetrics(font).boundingRect(rect, SCAN_TEXT_FLAGS, text)
+        self.assertTrue(bounds.width() <= rect.width() and bounds.height() <= rect.height())
+        self.assertTrue(text.endswith("…"))
+
+    def test_fitting_scan_text_is_shrunk_not_truncated(self):
+        from PySide6.QtCore import QRect
+        from PySide6.QtGui import QFontMetrics
+        from qt_window import SCAN_TEXT_FLAGS
+        window, _ = self.make_window()
+        text_in = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789" * 3
+        window._scan_page.set_text(text_in)
+        rect = QRect(16, 16, 800 - 32, 480 - 32)
+        font, text = window._scan_page._fit_text(rect)
+        self.assertEqual(text, text_in)
+        self.assertGreaterEqual(font.pixelSize(), 24)
+        self.assertLess(font.pixelSize(), 320)
+        bounds = QFontMetrics(font).boundingRect(rect, SCAN_TEXT_FLAGS, text)
+        self.assertTrue(bounds.width() <= rect.width() and bounds.height() <= rect.height())
+
+    def test_enter_debug_clears_scan_text_and_selects_default_state(self):
+        window, controller = self.make_window()
+        controller.pipeline.result_json = lambda: {"text": "123456"}
+        window.refresh()
+        window.enter_debug()
+        self.assertIs(window._stack.currentWidget(), window._debug_page)
+        self.assertEqual(window._scan_page.text(), "")
+        self.assertIn(("set_state", cfg.DEBUG_DEFAULT_STATE), controller.calls)
+        self.assertTrue(window._buttons[cfg.DEBUG_DEFAULT_STATE].isChecked())
+        self.assertEqual(len(window._buttons), 4)
+
+    def test_enter_debug_failure_stays_in_debug_with_error(self):
+        window, controller = self.make_window()
+        controller.fail_set_state = True
+        window.enter_debug()
+        self.assertIs(window._stack.currentWidget(), window._debug_page)
+        self.assertIn("切换失败", window.error_label.text())
+
+    def test_enter_scan_restarts_qr_even_when_debug_already_selected_qr(self):
+        window, controller = self.make_window(mode="debug", state=cfg.STATE_QR)
+        old_pipeline = controller.pipeline
+        window.enter_scan()
+        self.assertEqual(controller.calls, [("stop",), ("set_state", cfg.SCAN_STATE)])
+        self.assertIsNot(controller.pipeline, old_pipeline)
+        self.assertIs(window._stack.currentWidget(), window._scan_page)
+        self.assertEqual(window._scan_page.text(), "")
+
+    def test_debug_buttons_still_switch_states(self):
+        from PySide6.QtCore import QPoint
+        from PySide6.QtTest import QTest
+        window, controller = self.make_window(mode="debug", state=cfg.STATE_RING)
+        QTest.mouseClick(window._buttons[cfg.STATE_COLOR], Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(10, 10))
+        self.assertIn(("set_state", cfg.STATE_COLOR), controller.calls)
+        self.assertTrue(window._buttons[cfg.STATE_COLOR].isChecked())
+
+    def test_short_press_does_not_toggle_mode(self):
+        from PySide6.QtTest import QTest
+        window, controller = self.make_window()
+        self.press(window, (400, 240))
+        QTest.qWait(500)
+        self.release(window, (400, 240))
+        QTest.qWait(1200)
+        self.assertIs(window._stack.currentWidget(), window._scan_page)
+        self.assertEqual(controller.calls, [])
+
+    def test_long_press_enters_debug_once_and_release_does_not_toggle_again(self):
+        from PySide6.QtTest import QTest
+        window, controller = self.make_window()
+        self.press(window, (400, 240))
+        QTest.qWait(1700)
+        self.assertIs(window._stack.currentWidget(), window._debug_page)
+        self.release(window, (400, 240))
+        QTest.qWait(200)
+        self.assertIs(window._stack.currentWidget(), window._debug_page)
+        self.assertEqual(controller.calls, [("set_state", cfg.DEBUG_DEFAULT_STATE)])
+
+    def test_long_press_on_debug_button_returns_to_scan_without_selecting_button(self):
+        from PySide6.QtCore import QPoint
+        from PySide6.QtTest import QTest
+        window, controller = self.make_window(mode="debug", state=cfg.STATE_RING)
+        button = window._buttons[cfg.STATE_COLOR]
+        QTest.mousePress(button, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(10, 10))
+        QTest.qWait(1700)
+        self.assertIs(window._stack.currentWidget(), window._scan_page)
+        QTest.mouseRelease(button, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(10, 10))
+        QTest.qWait(100)
+        self.assertEqual(controller.calls, [("stop",), ("set_state", cfg.SCAN_STATE)])
+        self.assertFalse(button.isDown())
+        self.assertFalse(button.isChecked())
+
+    def test_long_press_again_in_debug_returns_to_scan(self):
+        from PySide6.QtTest import QTest
+        window, controller = self.make_window()
+        self.press(window, (400, 240))
+        QTest.qWait(1700)
+        self.release(window, (400, 240))
+        self.press(window, (400, 240))
+        QTest.qWait(1700)
+        self.release(window, (400, 240))
+        self.assertIs(window._stack.currentWidget(), window._scan_page)
+        self.assertEqual(controller.calls[-2:], [("stop",), ("set_state", cfg.SCAN_STATE)])
+
+    def test_moving_beyond_tolerance_cancels_long_press(self):
+        from PySide6.QtTest import QTest
+        window, controller = self.make_window()
+        self.press(window, (100, 100))
+        self.move(window, (200, 100))
+        QTest.qWait(1700)
+        self.release(window, (200, 100))
+        self.assertIs(window._stack.currentWidget(), window._scan_page)
+        self.assertEqual(controller.calls, [])
+
+
+class StateControllerStartTests(unittest.TestCase):
+    def factory(self, created):
+        def make_pipeline(state):
+            pipeline = SimpleNamespace(
+                state_name="state-%02x" % state,
+                started=False,
+                stopped=False,
+                start=lambda: setattr(pipeline, "started", True),
+                stop=lambda: setattr(pipeline, "stopped", True),
+                status=lambda: {"state": state},
+            )
+            created.append(pipeline)
+            return pipeline
+        return make_pipeline
+
+    def test_default_start_keeps_default_state(self):
+        controller = StateController()
+        created = []
+        with patch.object(controller, "_create_pipeline", side_effect=self.factory(created)):
+            controller.start()
+        self.assertEqual(controller.get_state(), cfg.DEFAULT_STATE)
+        self.assertEqual(len(created), 1)
+        controller.stop()
+
+    def test_start_with_qr_creates_only_qr_pipeline(self):
+        controller = StateController()
+        created = []
+        with patch.object(controller, "_create_pipeline", side_effect=self.factory(created)):
+            controller.start(initial_state=cfg.SCAN_STATE)
+        self.assertEqual(controller.get_state(), cfg.SCAN_STATE)
+        self.assertEqual(len(created), 1)
+        self.assertTrue(created[0].started)
+        self.assertIs(controller.get_pipeline(), created[0])
+        controller.stop()
+
+    def test_restart_same_state_after_stop_creates_new_pipeline(self):
+        controller = StateController()
+        created = []
+        with patch.object(controller, "_create_pipeline", side_effect=self.factory(created)):
+            controller.set_state(cfg.STATE_QR)
+            controller.stop()
+            controller.set_state(cfg.STATE_QR)
+        self.assertEqual(len(created), 2)
+        self.assertTrue(created[0].stopped)
+        self.assertTrue(created[1].started)
+        self.assertIs(controller.get_pipeline(), created[1])
+        controller.stop()
+
 
 class StateControllerSelectionTests(unittest.TestCase):
     def test_all_four_states_are_exclusive(self):

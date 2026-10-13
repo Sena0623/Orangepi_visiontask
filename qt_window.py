@@ -1,16 +1,18 @@
-"""原生 800x480 触摸界面。"""
+"""原生 800x480 触摸界面：默认扫码显示，任意位置长按切换调试界面。"""
 from __future__ import annotations
 
 import logging
-from PySide6.QtCore import QTimer, Qt
-from PySide6.QtGui import QImage, QPixmap
+from PySide6.QtCore import QEvent, QPoint, QRect, QTimer, Qt
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QImage, QMouseEvent, QPainter, QPixmap
 from PySide6.QtWidgets import (
+    QApplication,
     QFrame,
     QHBoxLayout,
     QLabel,
     QMainWindow,
     QPushButton,
     QSizePolicy,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -19,9 +21,71 @@ import runtime_config
 
 log = logging.getLogger("qt_window")
 
+SCAN_MODE = "scan"
+DEBUG_MODE = "debug"
+SCAN_FONT_MAX_PX = 320
+SCAN_FONT_MIN_PX = 24
+SCAN_TEXT_FLAGS = int(
+    Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap | Qt.TextFlag.TextWrapAnywhere
+)
+
+
+class ScanPage(QWidget):
+    """White full-screen page that shows only the latest decoded text."""
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setObjectName("scanPage")
+        self._text = ""
+
+    def text(self) -> str:
+        return self._text
+
+    def set_text(self, text: str):
+        if text == self._text:
+            return
+        self._text = text
+        self.update()
+
+    def clear_text(self):
+        self.set_text("")
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), QColor("#ffffff"))
+        if self._text:
+            rect = self.rect().adjusted(16, 16, -16, -16)
+            font, text = self._fit_text(rect)
+            painter.setFont(font)
+            painter.setPen(QColor("#000000"))
+            painter.drawText(rect, SCAN_TEXT_FLAGS, text)
+        painter.end()
+
+    def _fit_text(self, rect: QRect) -> tuple[QFont, str]:
+        font = QFont()
+        for size in range(SCAN_FONT_MAX_PX, SCAN_FONT_MIN_PX - 1, -4):
+            font.setPixelSize(size)
+            if self._fits(font, rect, self._text):
+                return font, self._text
+
+        font.setPixelSize(SCAN_FONT_MIN_PX)
+        low, high = 0, len(self._text)
+        while low < high:
+            middle = (low + high + 1) // 2
+            if self._fits(font, rect, self._text[:middle] + "…"):
+                low = middle
+            else:
+                high = middle - 1
+        return font, self._text[:low] + "…"
+
+    @staticmethod
+    def _fits(font: QFont, rect: QRect, text: str) -> bool:
+        bounds = QFontMetrics(font).boundingRect(rect, SCAN_TEXT_FLAGS, text)
+        return bounds.width() <= rect.width() and bounds.height() <= rect.height()
+
 
 class QtVisionWindow(QMainWindow):
-    """Display one active pipeline and provide four touch-sized selectors."""
+    """Scan-first touch window; a 1.5 s long press toggles the debug controls."""
 
     STATES = (
         (runtime_config.STATE_RING, "圆环识别", "Ring"),
@@ -30,16 +94,26 @@ class QtVisionWindow(QMainWindow):
         (runtime_config.STATE_COLOR_YOLO, "颜色 YOLO", "Color YOLO"),
     )
 
-    def __init__(self, controller, parent: QWidget | None = None):
+    def __init__(self, controller, parent: QWidget | None = None, mode: str = SCAN_MODE):
         super().__init__(parent)
         self.controller = controller
         self._buttons: dict[int, QPushButton] = {}
+        self._mode = mode
+        self._press_origin: QPoint | None = None
+        self._long_fired = False
         self._build_ui()
+
+        self._long_press_timer = QTimer(self)
+        self._long_press_timer.setSingleShot(True)
+        self._long_press_timer.setInterval(int(runtime_config.LONG_PRESS_SECONDS * 1000))
+        self._long_press_timer.timeout.connect(self._on_long_press)
 
         self._timer = QTimer(self)
         self._timer.setInterval(100)
         self._timer.timeout.connect(self.refresh)
         self._timer.start()
+        QApplication.instance().installEventFilter(self)
+        self._stack.setCurrentWidget(self._debug_page if mode == DEBUG_MODE else self._scan_page)
         self.refresh()
 
     def _build_ui(self):
@@ -63,8 +137,16 @@ class QtVisionWindow(QMainWindow):
             """
         )
 
-        central = QWidget(self)
-        root = QVBoxLayout(central)
+        self._stack = QStackedWidget(self)
+        self._scan_page = ScanPage(self._stack)
+        self._debug_page = self._build_debug_page()
+        self._stack.addWidget(self._scan_page)
+        self._stack.addWidget(self._debug_page)
+        self.setCentralWidget(self._stack)
+
+    def _build_debug_page(self) -> QWidget:
+        page = QWidget(self._stack)
+        root = QVBoxLayout(page)
         root.setContentsMargins(10, 8, 10, 8)
         root.setSpacing(6)
 
@@ -102,13 +184,34 @@ class QtVisionWindow(QMainWindow):
             self._buttons[state] = button
             buttons.addWidget(button, 1)
         root.addLayout(buttons)
-        self.setCentralWidget(central)
+        return page
 
     def show_fullscreen(self):
         """Use the complete display area so desktop panels cannot crop controls."""
         self.showFullScreen()
         self.raise_()
         self.activateWindow()
+
+    def enter_debug(self):
+        """Show the original controls and start the default debug recognizer."""
+        self._scan_page.clear_text()
+        self._mode = DEBUG_MODE
+        self._stack.setCurrentWidget(self._debug_page)
+        self.select_state(runtime_config.DEBUG_DEFAULT_STATE)
+
+    def enter_scan(self):
+        """Restart the QR pipeline so a stale selection cannot skip recognition."""
+        self._scan_page.clear_text()
+        self._mode = SCAN_MODE
+        self._stack.setCurrentWidget(self._scan_page)
+        self.error_label.clear()
+        self.repaint()
+        try:
+            self.controller.stop()
+            self.controller.set_state(runtime_config.SCAN_STATE)
+        except Exception:
+            log.exception("进入扫码显示模式失败")
+        self.refresh()
 
     def select_state(self, state: int):
         """Switch synchronously so only one pipeline owns hardware at a time."""
@@ -141,6 +244,10 @@ class QtVisionWindow(QMainWindow):
         return pipeline.main_jpeg()
 
     def refresh(self):
+        if self._mode == SCAN_MODE:
+            self._refresh_scan()
+            return
+
         status = self.controller.status()
         state = status.get("state_code", runtime_config.DEFAULT_STATE)
         state_name = dict((value, label) for value, label, _ in self.STATES).get(state, "未知状态")
@@ -200,11 +307,82 @@ class QtVisionWindow(QMainWindow):
         error = camera_error or view_error or serial_error or status.get("error") or ""
         self.error_label.setText(f"提示：{error}" if error else "")
 
+    def _refresh_scan(self):
+        status = self.controller.status()
+        if status.get("state_code") != runtime_config.SCAN_STATE or not status.get("active"):
+            return
+        pipeline = self.controller.get_pipeline()
+        if pipeline is None:
+            return
+        text = pipeline.result_json().get("text") or ""
+        if text:
+            self._scan_page.set_text(text)
+
+    def eventFilter(self, watched, event):
+        if not isinstance(watched, QWidget) or watched.window() is not self:
+            return False
+
+        kind = event.type()
+        if kind in (QEvent.Type.MouseButtonPress, QEvent.Type.TouchBegin):
+            if kind == QEvent.Type.MouseButtonPress and event.button() != Qt.MouseButton.LeftButton:
+                return False
+            point = self._event_point(event)
+            if point is not None and self._press_origin is None:
+                self._press_origin = point
+                self._long_fired = False
+                self._long_press_timer.start()
+            return False
+
+        if kind in (QEvent.Type.MouseMove, QEvent.Type.TouchUpdate):
+            point = self._event_point(event)
+            if self._press_origin is None or point is None:
+                return False
+            moved = (point - self._press_origin).manhattanLength()
+            if moved > runtime_config.LONG_PRESS_MOVE_TOLERANCE_PX:
+                self._long_press_timer.stop()
+            return False
+
+        if kind in (QEvent.Type.MouseButtonRelease, QEvent.Type.TouchEnd, QEvent.Type.TouchCancel):
+            if kind == QEvent.Type.MouseButtonRelease and event.button() != Qt.MouseButton.LeftButton:
+                return False
+            if self._press_origin is None:
+                return False
+            self._long_press_timer.stop()
+            fired = self._long_fired
+            self._press_origin = None
+            self._long_fired = False
+            if fired:
+                self._release_buttons()
+                return True
+            return False
+
+        return False
+
+    @staticmethod
+    def _event_point(event) -> QPoint | None:
+        if isinstance(event, QMouseEvent):
+            return event.globalPosition().toPoint()
+        points = event.points()
+        return points[0].globalPosition().toPoint() if points else None
+
+    def _release_buttons(self):
+        """Drop the pressed look of a button whose release was swallowed by a long press."""
+        for button in self._buttons.values():
+            if button.isDown():
+                button.setDown(False)
+
+    def _on_long_press(self):
+        self._long_fired = True
+        if self._mode == SCAN_MODE:
+            self.enter_debug()
+        else:
+            self.enter_scan()
+
     def closeEvent(self, event):
         self._timer.stop()
+        self._long_press_timer.stop()
+        QApplication.instance().removeEventFilter(self)
         try:
             self.controller.stop()
         finally:
             super().closeEvent(event)
-
-

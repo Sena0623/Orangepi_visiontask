@@ -22,9 +22,10 @@ class StateController:
         self._pipeline = None
         self._error = ""
 
-    def start(self):
+    def start(self, initial_state=None):
+        state = runtime_config.DEFAULT_STATE if initial_state is None else initial_state
         try:
-            self.set_state(self._state)
+            self.set_state(state)
         except StateError:
             log.exception("默认状态启动失败")
 

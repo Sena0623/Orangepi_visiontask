@@ -5,6 +5,10 @@ STATE_QR = 0x02
 STATE_COLOR = 0x03
 STATE_COLOR_YOLO = 0x04
 DEFAULT_STATE = STATE_RING
+SCAN_STATE = STATE_QR              # 本地扫码显示模式使用的后台 pipeline
+DEBUG_DEFAULT_STATE = DEFAULT_STATE  # 本地调试模式进入时使用的识别状态
+LONG_PRESS_SECONDS = 1.5
+LONG_PRESS_MOVE_TOLERANCE_PX = 20
 
 # Ring algorithm and task-2 output. Coordinates are CURRENT-FRAME pixels.
 RING_DETECTOR_METHOD = "contour"  # "contour" | "hough"

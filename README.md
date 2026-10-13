@@ -163,12 +163,14 @@ STM32 接收端必须同步按 10 字节解析；当前工程只包含香橙派�
 
 ## 八、800×480 触摸终端
 
-`main.py` 现在同时启动原生 PySide6 触摸界面和后台 Flask 诊断接口。运行主程序后，800×480 屏幕底部提供四个状态按钮，分别选择 `0x01` 圆环、`0x02` 二维码、`0x03` 颜色、`0x04` 颜色 YOLO；任意时刻只启动一个 pipeline，屏幕只显示当前状态的主识别画面。
+`main.py` 现在同时启动原生 PySide6 触摸界面和后台 Flask 诊断接口。开机后屏幕默认进入扫码显示模式：后台运行 `0x02` 二维码识别，屏幕为 800×480 全屏白底，识别到内容后居中显示黑色文本，不显示摄像头画面和状态文字；识别结果保持到下一次有效识别或进入调试模式。
+
+任意位置长按 1.5 秒进入调试模式，恢复原有摄像头画面、四个状态按钮（`0x01` 圆环、`0x02` 二维码、`0x03` 颜色、`0x04` 颜色 YOLO），默认切换到 `runtime_config.DEBUG_DEFAULT_STATE`（当前为圆环 `0x01`）。调试模式中再次长按 1.5 秒返回扫码显示模式，旧扫码结果被清空并重新启动二维码识别。长按按钮时不会同时触发该按钮的普通点击。任意时刻只启动一个 pipeline。
 
 ```bash
 cd /home/orangepi/work/cam_demo
 .venv/bin/python main.py
 ```
 
-部署和 systemd 开机自启动见 `DEPLOYMENT.md`，现场触摸操作见 `USER_MANUAL.md`，服务单元为 `deploy/cam-demo.service`。Flask 的 `/health`、`/snapshot`、`/video_feed` 及既有状态接口继续保留，用于远程诊断，不参与本地触摸画面显示。
+部署和 systemd 开机自启动见 `DEPLOYMENT.md`，现场触摸操作见 `USER_MANUAL.md`，服务单元为 `deploy/cam-demo.service`。Flask 的 `/health`（含当前 QR pipeline 的 `result` 字段）、`/snapshot`、`/video_feed` 及既有状态接口继续保留，用于远程诊断，不参与本地触摸画面显示。
 
