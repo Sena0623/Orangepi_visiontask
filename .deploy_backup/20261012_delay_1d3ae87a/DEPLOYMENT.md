@@ -1,0 +1,148 @@
+# 香橙派视觉触摸终端部署手册
+
+## 1. 目标环境
+
+- Debian、Ubuntu 或 Armbian；
+- X11 + LightDM，主显示器为 `:0`；
+- 800×480 MIPI 屏幕及已识别的触摸输入；
+- 运行用户默认是 `orangepi`；
+- 摄像头使用 `system_config.py` 中固定的 `/dev/v4l/by-path/...` 路径；
+- STM32 默认串口为 `/dev/ttyUSB0`、115200 波特率。
+
+如果实际用户名、X11 授权文件或显示编号不同，安装服务前修改 `deploy/cam-demo.service`。
+
+## 2. 安装依赖
+
+```bash
+cd /home/orangepi/work/cam_demo
+python3 -m venv .venv
+.venv/bin/pip install --upgrade pip
+.venv/bin/pip install -r requirements.txt
+```
+
+确认 Qt 可用：
+
+```bash
+.venv/bin/python -c "from PySide6.QtWidgets import QApplication; print('PySide6 OK')"
+```
+
+## 3. 配置
+
+常用配置文件：
+
+- `runtime_config.py`：四种状态、默认状态、分辨率、帧率、识别阈值；
+- `system_config.py`：摄像头固定路径、模型路径、HTTP 端口、串口路径和波特率。
+
+默认状态由 `runtime_config.DEFAULT_STATE` 决定，当前为 `STATE_RING (0x01)`。
+
+如需覆盖串口配置：
+
+```bash
+export STM32_SERIAL_PORT=/dev/ttyUSB0
+export STM32_SERIAL_BAUD=115200
+```
+
+用户必须有摄像头、串口和显示设备权限。建议将用户加入 `video`、`dialout`、`input` 组后重新登录。
+
+## 4. 手动试运行
+
+在已经登录图形桌面的终端执行：
+
+```bash
+cd /home/orangepi/work/cam_demo
+DISPLAY=:0 XAUTHORITY=/home/orangepi/.Xauthority .venv/bin/python main.py
+```
+
+屏幕出现界面后，底部四个按钮分别进入圆环、二维码、颜色和颜色 YOLO 状态。每次只启动一个 pipeline，只显示当前状态的主识别画面。
+
+## 5. 安装开机服务
+
+```bash
+cd /home/orangepi/work/cam_demo
+sudo cp deploy/cam-demo.service /etc/systemd/system/cam-demo.service
+sudo systemctl daemon-reload
+sudo systemctl enable cam-demo.service
+sudo systemctl start cam-demo.service
+```
+
+查看服务：
+
+```bash
+sudo systemctl status cam-demo.service
+journalctl -u cam-demo.service -f
+```
+
+常用操作：
+
+```bash
+sudo systemctl restart cam-demo.service
+sudo systemctl stop cam-demo.service
+sudo systemctl disable cam-demo.service
+```
+
+服务由 systemd 负责开机启动。Python 进程异常退出时，systemd 会在 3 秒后自动重启；连续异常达到限制时先停止拉起，便于通过日志排查。
+
+## 6. 使用说明
+
+1. 开机后默认进入圆环识别（`0x01`）；
+2. 点击底部按钮切换功能；
+3. 高亮按钮表示当前运行状态；
+4. 摄像头尚未读到首帧时显示等待提示；
+5. 摄像头断帧时，原有摄像头重连逻辑继续工作；
+6. USB-TTL 暂时拔出时，串口发送失败会关闭旧句柄，后续有效识别结果会自动重新打开配置的串口；
+7. 无有效识别目标时不会主动打开串口。
+
+## 7. 远程诊断
+
+Flask 接口仍在 `system_config.PORT`（默认 5000）提供诊断服务：
+
+- `/health`：当前状态、摄像头和 pipeline 状态；
+- `/snapshot`：当前主画面快照；
+- `/video_feed`：当前主画面 MJPEG；
+- 各状态专用视频、快照和结果接口保持原有路径。
+
+Qt 本地界面不依赖这些 HTTP 接口。
+
+## 8. 故障排查
+
+### 黑屏或 Qt 启动失败
+
+```bash
+echo $DISPLAY
+ls -l /home/orangepi/.Xauthority
+journalctl -u cam-demo.service -b --no-pager
+```
+
+确认服务中的 `DISPLAY`、`XAUTHORITY` 与当前 LightDM 会话一致，并确认 `QT_QPA_PLATFORM=xcb` 对应 X11 环境。
+
+### 摄像头打不开
+
+```bash
+ls -l /dev/v4l/by-path/
+v4l2-ctl --list-devices
+fuser -v /dev/video0
+```
+
+确认抓拍程序、标定程序或其他服务没有同时占用摄像头。
+
+### 串口无法恢复
+
+```bash
+ls -l /dev/ttyUSB*
+ls -l /dev/serial/by-id/
+journalctl -u cam-demo.service -b | grep -i serial
+```
+
+如果设备重新枚举为其他路径，按实际稳定路径修改 `STM32_SERIAL_PORT`；程序不会盲目选择另一台 USB 设备。
+
+## 9. 验证命令
+
+开发机或设备上执行：
+
+```bash
+.venv/bin/python -m unittest discover -s tests -v
+QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest discover -s tests -v
+```
+
+真实设备还需验证触摸坐标、摄像头画面、USB-TTL 拔插恢复和 systemd 重启行为。
+

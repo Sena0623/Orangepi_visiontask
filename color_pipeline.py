@@ -177,7 +177,7 @@ class ColorPipeline:
         return objects
 
 
-    def _render(self, frame):
+    def _render(self, frame, _captured_at_ns):
         started = time.perf_counter()
         canvas = frame.copy()
         objects = self._detect(frame)

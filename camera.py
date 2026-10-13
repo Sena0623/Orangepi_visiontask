@@ -36,6 +36,7 @@ class CameraSession:
         self.running = False
         self.lock = threading.Lock()
         self.latest = None
+        self.latest_captured_at_ns = 0
         self.frame_id = 0
         self.frame_count = 0
         self.last_fps_time = time.monotonic()
@@ -176,6 +177,7 @@ class CameraSession:
                 continue
 
             ok, frame = cap.read()
+            captured_at_ns = time.monotonic_ns()
             if not ok or frame is None:
                 failed_reads += 1
                 if failed_reads >= 30:
@@ -199,6 +201,7 @@ class CameraSession:
                 )
             with self.lock:
                 self.latest = frame
+                self.latest_captured_at_ns = captured_at_ns
                 self.frame_id += 1
                 self.frame_count += 1
                 now = time.monotonic()
@@ -218,13 +221,14 @@ class CameraSession:
         return False
 
     def get_frame(self):
+        """Return one atomic snapshot: (frame_id, BGR copy, captured_at_ns)."""
         with self.lock:
             if self.latest is None:
-                return -1, None
-            return self.frame_id, self.latest.copy()
+                return -1, None, 0
+            return self.frame_id, self.latest.copy(), self.latest_captured_at_ns
 
     def get_jpeg(self, quality):
-        _, frame = self.get_frame()
+        _, frame, _ = self.get_frame()
         if frame is None:
             return None
         return encode_jpeg(frame, quality)
@@ -259,6 +263,7 @@ class CameraSession:
         with self.lock:
             self.latest = None
             self.frame_id = 0
+            self.latest_captured_at_ns = 0
 
 
 

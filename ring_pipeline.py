@@ -33,6 +33,7 @@ class RingPipeline:
         self._last_uart_error_time = 0.0
         self._raw_overlay_jpeg = None
         self._raw_overlay_lock = threading.Lock()
+        self.last_serial = None
 
     def start(self):
         try:
@@ -70,8 +71,9 @@ class RingPipeline:
         ratio_x, ratio_y = runtime_config.RING_TARGET_CENTER_RATIO
         return width * ratio_x, height * ratio_y
 
-    def _send_task2_ring_center(self, detection, frame_shape):
+    def _send_task2_ring_center(self, detection, frame_shape, captured_at_ns):
         """Send the selected ring center as task-2 coordinates."""
+        self.last_serial = None
         centers = detection["centers"]
         if not centers:
             return
@@ -84,8 +86,20 @@ class RingPipeline:
         y_px = round(-(center_y - target_y))
 
         try:
-            uart(runtime_config.TASK2_NUMBER_ID, x_px, y_px, task_id=2)
+            packet = uart(
+                runtime_config.TASK2_NUMBER_ID, x_px, y_px, task_id=2,
+                captured_at_ns=captured_at_ns,
+            )
+            self.last_serial = {
+                "task_id": 2, "item_id": runtime_config.TASK2_NUMBER_ID,
+                "x": x_px, "y": y_px,
+                "delay_ms": int.from_bytes(packet[-2:], "little"),
+            }
         except Exception as exc:
+            self.last_serial = {
+                "task_id": 2, "item_id": runtime_config.TASK2_NUMBER_ID,
+                "x": x_px, "y": y_px, "error": str(exc),
+            }
             now = time.monotonic()
             if now - self._last_uart_error_time >= 5.0:
                 log.warning("STM32 USB serial send failed: %s", exc)
@@ -106,11 +120,11 @@ class RingPipeline:
         with self._raw_overlay_lock:
             self._raw_overlay_jpeg = jpeg
 
-    def _render_contour(self, frame):
+    def _render_contour(self, frame, captured_at_ns):
         started = time.perf_counter()
         self._update_raw_overlay(frame)
         canvas, detection, _ = detector.process(frame)
-        self._send_task2_ring_center(detection, frame.shape)
+        self._send_task2_ring_center(detection, frame.shape, captured_at_ns)
         elapsed_ms = (time.perf_counter() - started) * 1000.0
         return canvas, {
             "detector": detection["detector"],
@@ -121,7 +135,7 @@ class RingPipeline:
             "detection": detection,
         }, elapsed_ms
 
-    def _render_yolo(self, frame):
+    def _render_yolo(self, frame, _captured_at_ns):
         started = time.perf_counter()
         canvas, detections, _ = self.yolo_model.process(frame)
 
@@ -151,6 +165,7 @@ class RingPipeline:
             "camera": self.camera.status(),
             "contour": self.contour_view.status() if self.contour_view else {},
             "yolo": self.yolo_view.status() if self.yolo_view else {},
+            "serial": self.last_serial,
         }
 
     def stop(self):
@@ -163,4 +178,5 @@ class RingPipeline:
         self.camera.stop()
         with self._raw_overlay_lock:
             self._raw_overlay_jpeg = None
+        self.last_serial = None
         close_uart()

@@ -1,6 +1,7 @@
 """Generic STM32 serial sender with USB reconnect support."""
 import struct
 import threading
+import time
 
 import serial
 
@@ -37,15 +38,16 @@ def _close_serial_unlocked():
             _serial = None
 
 
-def uart(item_id, x_mm, y_mm, task_id=1):
-    """Send one result using the common 8-byte STM32 packet.
+def uart(item_id, x_mm, y_mm, task_id=1, *, captured_at_ns):
+    """Send one result using the common 10-byte STM32 packet.
 
-    Packet format: ``AA 55 task_id item_id x_low x_high y_low y_high``.
-    Task 1 accepts item IDs 1..6 (millimeter offsets); task 2 accepts IDs
-    1..3 (current-frame pixel offsets). x_mm/y_mm argument names remain
-    available for older callers; the wire values are signed int16.
-    If USB-TTL is unplugged, the failed handle is discarded and the next
-    send retries once with a newly opened ``/dev/ttyUSB0`` connection.
+    Packet format: ``AA 55 task_id item_id x_low x_high y_low y_high delay_low delay_high``.
+    Task 1 accepts item IDs 1..6; task 2 accepts IDs 1..3. Both current callers
+    send current-frame pixel offsets as signed int16. The final uint16 is elapsed milliseconds
+    from capture completion to immediately before the successful write attempt.
+    x_mm/y_mm argument names remain available for older callers.
+    A failed handle is discarded and this call retries once using the configured
+    serial path. The delay is recomputed after opening the port on each attempt.
     """
     task_id = int(task_id)
     item_id = int(item_id)
@@ -60,13 +62,18 @@ def uart(item_id, x_mm, y_mm, task_id=1):
 
     x_mm = max(-32768, min(32767, int(x_mm)))
     y_mm = max(-32768, min(32767, int(y_mm)))
-    packet = _FRAME_HEADER + struct.pack("<BBhh", task_id, item_id, x_mm, y_mm)
+    payload = _FRAME_HEADER + struct.pack("<BBhh", task_id, item_id, x_mm, y_mm)
 
     with _serial_lock:
         last_error = None
         for _attempt in range(2):
             try:
                 port = _get_serial()
+                delay_ms = min(
+                    0xFFFF,
+                    max(0, (time.monotonic_ns() - int(captured_at_ns)) // 1_000_000),
+                )
+                packet = payload + struct.pack("<H", delay_ms)
                 port.write(packet)
                 port.flush()
                 return packet

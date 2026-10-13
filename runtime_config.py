@@ -4,7 +4,7 @@ STATE_RING = 0x01
 STATE_QR = 0x02
 STATE_COLOR = 0x03
 STATE_COLOR_YOLO = 0x04
-DEFAULT_STATE = STATE_COLOR_YOLO 
+DEFAULT_STATE = STATE_RING
 
 # Ring algorithm and task-2 output. Coordinates are CURRENT-FRAME pixels.
 RING_DETECTOR_METHOD = "contour"  # "contour" | "hough"
@@ -37,10 +37,10 @@ RING_HOUGH_MAX_RADIUS = 40
 RING_RUNTIME = {
     "width": 320,
     "height": 240,
-    "capture_fps": 30,
-    "stream_fps": 30,
-    "contour_fps": 20,  # both contour and Hough processing; key kept for API compatibility
-    "yolo_fps": 4,
+    "capture_fps": 60,
+    "stream_fps": 60,
+    "contour_fps": 60,  # both contour and Hough processing; key kept for API compatibility
+    "yolo_fps": 60,
     "jpeg_quality": 80,
 }
 
@@ -48,7 +48,7 @@ QR_RUNTIME = {
     "width": 320,
     "height": 240,
     "capture_fps": 60,
-    "stream_fps": 30,
+    "stream_fps": 60,
     "decode_fps": 8,
     "jpeg_quality": 80,
 }
@@ -57,9 +57,9 @@ COLOR_RUNTIME = {
     "width": 320,
     "height": 240,
     "capture_fps": 60,
-    "stream_fps": 30,
+    "stream_fps": 60,
     "jpeg_quality": 80,
-    "process_fps": 20,
+    "process_fps": 60,
 }
 
 COLOR_YOLO_RUNTIME = {
@@ -67,7 +67,7 @@ COLOR_YOLO_RUNTIME = {
     "height": 240,
     "capture_fps": 30,
     "stream_fps": 30,
-    "process_fps": 20,
+    "process_fps": 4,
     "jpeg_quality": 80,
 }
 
@@ -75,10 +75,8 @@ COLOR_YOLO_CLASS_NAMES = (
     "BLACK", "BLUE", "GREEN", "LIGHT BLUE", "RED", "YELLOW",
 )
 COLOR_YOLO_CLASS_TO_TASK1_ID = (1, 2, 3, 4, 5, 6)
-COLOR_YOLO_STABLE_FRAMES = 5
+COLOR_YOLO_STABLE_FRAMES = 1
 COLOR_YOLO_STABLE_TOLERANCE = 50
-COLOR_YOLO_CONF_THRES = 0.40
-COLOR_YOLO_IOU_THRES = 0.20
 
 COLOR_NAMES = ("RED", "YELLOW", "BLUE", "GREEN", "BLACK", "LIGHT BLUE")
 COLOR_THRESHOLDS_LAB = (

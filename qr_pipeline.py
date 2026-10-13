@@ -79,7 +79,7 @@ class QRDecodeWorker(threading.Thread):
         period = 1.0 / self.target_fps
         while self.running:
             started = time.perf_counter()
-            frame_id, frame = self.camera.get_frame()
+            frame_id, frame, _captured_at_ns = self.camera.get_frame()
             if frame is None or frame_id == self._last_frame_id:
                 time.sleep(0.002)
                 continue
@@ -162,7 +162,7 @@ class QRPipeline:
             self.stop()
             raise
 
-    def _render_display(self, frame):
+    def _render_display(self, frame, _captured_at_ns):
         started = time.perf_counter()
         canvas = frame.copy()
         result = self.result.snapshot()

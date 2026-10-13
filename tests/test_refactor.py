@@ -25,6 +25,7 @@ import runtime_config as cfg
 import system_config
 import scale_calibrator as calibration
 import stm32_serial as uart
+from view import LatestFrameView
 from image_output import encode_jpeg
 from state_machine import StateController, StateError
 from web.vision import create_app
@@ -41,7 +42,7 @@ class DetectorTests(unittest.TestCase):
                 with self.subTest(size=(width, height), method=method):
                     with patch.object(cv2, 'resize', side_effect=AssertionError('algorithm resized input')):
                         canvas, result, ms = detector.process(frame, method)
-                    self.assertEqual(canvas.shape, (height * 3, width * 2, 3))
+                    self.assertEqual(canvas.shape, (height * 2, width * 2, 3))
                     self.assertEqual(result['roi'], [0, 0, width, height])
                     self.assertEqual(result['candidate_count'], len(result['centers']))
                     self.assertEqual(result['centers'], [c[:2] for c in result['circles']])
@@ -60,7 +61,7 @@ class DetectorTests(unittest.TestCase):
                 self.assertEqual(result['status'], 'NO_CIRCLE')
                 self.assertIsNone(result['center'])
                 self.assertEqual(result['centers'], [])
-                self.assertEqual(canvas.shape, (720, 640, 3))
+                self.assertEqual(canvas.shape, (480, 640, 3))
 
     def test_dispatch_and_invalid_method(self):
         frame = np.zeros((120, 200, 3), np.uint8)
@@ -86,17 +87,20 @@ class PipelineTests(unittest.TestCase):
         pipeline = ring_pipeline.RingPipeline()
         for width, height in [(320, 240), (640, 480), (377, 251)]:
             self.assertEqual(pipeline.target_center((height, width, 3)), (width / 2, height / 2))
-            with patch.object(ring_pipeline, 'uart') as send:
-                pipeline._send_task2_ring_center({'centers': [[width / 2 + 12, height / 2 - 7]]}, (height, width, 3))
-                send.assert_called_once_with(cfg.TASK2_NUMBER_ID, 12, 7, task_id=2)
+            with patch.object(ring_pipeline, 'uart', return_value=b'\x00' * 8 + b'\x25\x01') as send:
+                pipeline._send_task2_ring_center({'centers': [[width / 2 + 12, height / 2 - 7]]}, (height, width, 3), 123)
+                send.assert_called_once_with(cfg.TASK2_NUMBER_ID, 12, 7, task_id=2, captured_at_ns=123)
+                self.assertEqual(pipeline.status()['serial']['delay_ms'], 293)
 
     def test_no_center_and_bad_index_do_not_send(self):
         pipeline = ring_pipeline.RingPipeline()
-        with patch.object(ring_pipeline, 'uart') as send:
-            pipeline._send_task2_ring_center({'centers': []}, (240, 320, 3))
+        pipeline.last_serial = {'delay_ms': 100}
+        with patch.object(ring_pipeline, 'uart', return_value=b'\x00' * 10) as send:
+            pipeline._send_task2_ring_center({'centers': []}, (240, 320, 3), 123)
+            self.assertIsNone(pipeline.status()['serial'])
             for index in [-1, 3]:
                 with patch.object(cfg, 'RING_INDEX', index):
-                    pipeline._send_task2_ring_center({'centers': [[10, 20]]}, (240, 320, 3))
+                    pipeline._send_task2_ring_center({'centers': [[10, 20]]}, (240, 320, 3), 123)
             send.assert_not_called()
 
     def test_single_algorithm_call_per_ring_frame_not_yolo(self):
@@ -104,13 +108,13 @@ class PipelineTests(unittest.TestCase):
         frame = np.zeros((240, 320, 3), np.uint8)
         result = detector.process_contour(frame)[1]
         result['centers'] = [[180, 100]]
-        with patch.object(detector, 'process', return_value=(frame, result, 1.0)) as process, patch.object(ring_pipeline, 'uart') as send:
-            _, extra, _ = pipeline._render_contour(frame)
+        with patch.object(detector, 'process', return_value=(frame, result, 1.0)) as process, patch.object(ring_pipeline, 'uart', return_value=b'\x00' * 10) as send:
+            _, extra, _ = pipeline._render_contour(frame, 123)
             process.assert_called_once_with(frame)
             self.assertIs(extra['detection'], result)
-            send.assert_called_once_with(cfg.TASK2_NUMBER_ID, 20, 20, task_id=2)
+            send.assert_called_once_with(cfg.TASK2_NUMBER_ID, 20, 20, task_id=2, captured_at_ns=123)
             pipeline.yolo_model = SimpleNamespace(process=lambda f: (f, [], 0.0))
-            pipeline._render_yolo(frame)
+            pipeline._render_yolo(frame, 123)
             self.assertEqual(process.call_count, 1)
             self.assertEqual(send.call_count, 1)
 
@@ -149,11 +153,11 @@ class ColorYoloPipelineTests(unittest.TestCase):
                 "center": [180, 100],
                 "confidence": 0.91,
             }
-            with self.subTest(color=selected["color"]), patch.object(color_yolo_pipeline, "uart") as send:
-                self.pipeline._send_task1(selected, frame_shape)
-                send.assert_called_once_with(item_id, 20, 20, task_id=1)
+            with self.subTest(color=selected["color"]), patch.object(color_yolo_pipeline, "uart", return_value=b'\x00' * 8 + b'\x25\x01') as send:
+                self.pipeline._send_task1(selected, frame_shape, 123)
+                send.assert_called_once_with(item_id, 20, 20, task_id=1, captured_at_ns=123)
                 self.assertEqual(self.pipeline.last_result["serial"],
-                                 {"task_id": 1, "item_id": item_id, "x": 20, "y": 20})
+                                 {"task_id": 1, "item_id": item_id, "x": 20, "y": 20, "delay_ms": 293})
 
     def test_select_nearest_then_require_stable_class_and_center(self):
         detections = [
@@ -177,12 +181,14 @@ class ColorYoloPipelineTests(unittest.TestCase):
             upscale=2,
             class_names=cfg.COLOR_YOLO_CLASS_NAMES,
         )
-        with patch.object(color_yolo_pipeline, "uart") as send:
-            for _ in range(cfg.COLOR_YOLO_STABLE_FRAMES):
-                canvas, extra, elapsed = self.pipeline._render(frame)
+        with patch.object(color_yolo_pipeline, "uart", return_value=b'\x00' * 10) as send:
+            for index in range(cfg.COLOR_YOLO_STABLE_FRAMES):
+                canvas, extra, elapsed = self.pipeline._render(frame, 123 + index)
+                if index < cfg.COLOR_YOLO_STABLE_FRAMES - 1:
+                    send.assert_not_called()
             self.assertEqual(extra["selected"]["color"], "RED")
             self.assertEqual(extra["serial"]["item_id"], 5)
-            send.assert_called_once_with(5, 0, 0, task_id=1)
+            send.assert_called_once_with(5, 0, 0, task_id=1, captured_at_ns=123 + cfg.COLOR_YOLO_STABLE_FRAMES - 1)
         self.assertEqual(len(extra["detections"]), 1)
         self.assertEqual(extra["detections"][0]["class_id"], 4)
         self.assertEqual(canvas.shape, (frame.shape[0] * 2, frame.shape[1] * 2, 3))
@@ -191,10 +197,11 @@ class ColorYoloPipelineTests(unittest.TestCase):
     def test_empty_result_does_not_send_and_status_contract(self):
         frame = np.zeros((240, 320, 3), np.uint8)
         self.pipeline.model = SimpleNamespace(infer=lambda image: [], upscale=2)
-        with patch.object(color_yolo_pipeline, "uart") as send:
-            _, result, _ = self.pipeline._render(frame)
+        with patch.object(color_yolo_pipeline, "uart", return_value=b'\x00' * 10) as send:
+            canvas, result, _ = self.pipeline._render(frame, 123)
             send.assert_not_called()
         self.assertEqual(result["detections"], [])
+        self.assertTrue(np.any(canvas[:50, :160] != 0))
         self.assertIsNone(result["selected"])
         self.assertIsNone(result["serial"])
         self.assertEqual(self.pipeline.status()["state"], cfg.STATE_COLOR_YOLO)
@@ -252,28 +259,75 @@ class SerialTests(unittest.TestCase):
 
     def test_wire_protocol_tasks_and_clamp(self):
         port = self.port()
-        with patch.object(uart.serial, 'Serial', return_value=port):
-            self.assertEqual(uart.uart(3, -12, 34, task_id=2).hex(), 'aa550203f4ff2200')
-            self.assertEqual(uart.uart(6, -40000, 40000, task_id=1).hex(), 'aa5501060080ff7f')
+        with patch.object(uart.serial, 'Serial', return_value=port), patch.object(
+            uart.time, 'monotonic_ns', return_value=1_000_000_000
+        ):
+            self.assertEqual(uart.uart(3, -12, 34, task_id=2, captured_at_ns=1_000_000_000).hex(), 'aa550203f4ff22000000')
+            self.assertEqual(uart.uart(6, -40000, 40000, task_id=1, captured_at_ns=1_000_000_000).hex(), 'aa5501060080ff7f0000')
             for args in [(7, 0, 0, 1), (4, 0, 0, 2), (1, 0, 0, 3)]:
                 with self.assertRaises(ValueError):
-                    uart.uart(*args)
+                    uart.uart(*args, captured_at_ns=1)
+
+    def test_delay_field_and_saturation(self):
+        port = self.port()
+        with patch.object(uart.serial, 'Serial', return_value=port), patch.object(
+            uart.time, 'monotonic_ns', side_effect=[1_987_654_321, 70_000_000_000]
+        ):
+            packet = uart.uart(1, 0, 0, task_id=2, captured_at_ns=1_234_567_890)
+            self.assertEqual(int.from_bytes(packet[-2:], 'little'), 753)
+            packet = uart.uart(1, 0, 0, task_id=2, captured_at_ns=0)
+            self.assertEqual(int.from_bytes(packet[-2:], 'little'), 65535)
+
+    def test_retry_recomputes_delay_before_successful_write(self):
+        bad = self.port(uart.serial.SerialException('USB unplugged'))
+        good = self.port()
+        with patch.object(uart.serial, 'Serial', side_effect=[bad, good]), patch.object(
+            uart.time, 'monotonic_ns', side_effect=[1_005_000_000, 1_050_000_000]
+        ):
+            packet = uart.uart(1, 0, 0, task_id=2, captured_at_ns=1_000_000_000)
+        self.assertEqual(int.from_bytes(packet[-2:], 'little'), 50)
+        self.assertEqual(good.packets, [packet])
+
+    def test_delay_includes_port_open_but_excludes_write_and_flush(self):
+        port = self.port()
+        clock = [1_000_000_000]
+
+        def open_port(**kwargs):
+            clock[0] += 50_000_000
+            return port
+
+        def write(data):
+            port.packets.append(data)
+            clock[0] += 2_000_000_000
+            return len(data)
+
+        def flush():
+            clock[0] += 3_000_000_000
+
+        port.write = write
+        port.flush = flush
+        with patch.object(uart.serial, 'Serial', side_effect=open_port), patch.object(
+            uart.time, 'monotonic_ns', side_effect=lambda: clock[0]
+        ):
+            packet = uart.uart(1, 10, -20, task_id=2, captured_at_ns=1_000_000_000)
+        self.assertEqual(packet.hex(), 'aa5502010a00ecff3200')
+        self.assertEqual(clock[0], 6_050_000_000)
 
     def test_reconnect_and_future_send(self):
         bad = self.port(uart.serial.SerialException('USB unplugged'))
         good = self.port()
         with patch.object(uart.serial, 'Serial', side_effect=[bad, good]) as open_port:
-            packet = uart.uart(1, 10, -20, task_id=2)
+            packet = uart.uart(1, 10, -20, task_id=2, captured_at_ns=1)
             self.assertFalse(bad.is_open)
             self.assertEqual(good.packets, [packet])
             self.assertEqual(open_port.call_count, 2)
         uart.close_uart()
         with patch.object(uart.serial, 'Serial', side_effect=uart.serial.SerialException('missing')):
             with self.assertRaises(uart.serial.SerialException):
-                uart.uart(1, 0, 0, task_id=2)
+                uart.uart(1, 0, 0, task_id=2, captured_at_ns=1)
         self.assertIsNone(uart._serial)
         with patch.object(uart.serial, 'Serial', return_value=self.port()):
-            self.assertEqual(len(uart.uart(1, 0, 0, task_id=2)), 8)
+            self.assertEqual(len(uart.uart(1, 0, 0, task_id=2, captured_at_ns=1)), 10)
 
 
 class WebTests(unittest.TestCase):
@@ -413,6 +467,34 @@ class CaptureTests(unittest.TestCase):
             self.assertEqual(capture.BURST['done'], 1)
 
 
+class FrameTimestampViewTests(unittest.TestCase):
+    def test_every_pipeline_callback_accepts_frame_timestamp(self):
+        frame = np.zeros((240, 320, 3), np.uint8)
+        ring = ring_pipeline.RingPipeline()
+        ring.yolo_model = SimpleNamespace(process=lambda f: (f, [], 0.0))
+        qr = qr_pipeline.QRPipeline()
+        color = color_pipeline.ColorPipeline()
+        color_yolo = color_yolo_pipeline.ColorYoloPipeline()
+        color_yolo.model = SimpleNamespace(infer=lambda f: [], upscale=2)
+        callbacks = [ring._render_contour, ring._render_yolo, qr._render_display,
+                     color._render, color_yolo._render]
+        for callback in callbacks:
+            with self.subTest(callback=callback.__qualname__):
+                def render(image, captured_at_ns):
+                    self.assertEqual(captured_at_ns, 123_456_789)
+                    result = callback(image, captured_at_ns)
+                    worker.running = False
+                    return result
+
+                fake_camera = SimpleNamespace(get_frame=lambda: (7, frame, 123_456_789))
+                worker = LatestFrameView('timestamp-test', fake_camera, render, 20, 80)
+                with patch.object(worker, '_bind_cpu'), patch('view.time.sleep'):
+                    worker.run()
+                self.assertEqual(worker.error, '')
+                self.assertEqual(worker._last_frame_id, 7)
+                self.assertTrue(worker.get_jpeg().startswith(b'\xff\xd8'))
+
+
 class CameraAndCalibrationTests(unittest.TestCase):
     def run_one_frame(self, session, frame):
         session.running = True
@@ -422,6 +504,27 @@ class CameraAndCalibrationTests(unittest.TestCase):
         session.cap = SimpleNamespace(isOpened=lambda: True, read=read)
         session._read_loop()
         return session.get_frame()[1]
+
+    def test_camera_publishes_capture_timestamp_with_frame(self):
+        session = camera.CameraSession('test', 'test', '/dev/test', {'width': 320, 'height': 240, 'capture_fps': 30})
+        frame = np.zeros((240, 320, 3), np.uint8)
+        self.assertEqual(session.get_frame(), (-1, None, 0))
+        with patch.object(camera.time, 'monotonic_ns', return_value=123_456_789):
+            self.run_one_frame(session, frame)
+        frame_id, published, captured_at_ns = session.get_frame()
+        self.assertEqual(frame_id, 1)
+        self.assertEqual(published.shape, frame.shape)
+        self.assertEqual(captured_at_ns, 123_456_789)
+        published[:] = 255
+        self.assertFalse(np.any(session.get_frame()[1]))
+        with patch.object(camera.time, 'monotonic_ns', return_value=987_654_321):
+            self.run_one_frame(session, np.ones_like(frame))
+        second_id, second_frame, second_timestamp = session.get_frame()
+        self.assertEqual(second_id, 2)
+        self.assertTrue(np.all(second_frame == 1))
+        self.assertEqual(second_timestamp, 987_654_321)
+        session.stop()
+        self.assertEqual(session.get_frame(), (-1, None, 0))
 
     def test_camera_does_not_force_dimensions(self):
         session = camera.CameraSession('test', 'test', '/dev/test', {'width': 320, 'height': 240, 'capture_fps': 30})
@@ -453,11 +556,11 @@ class CameraAndCalibrationTests(unittest.TestCase):
         code = cv2.resize(code, (240, 240), interpolation=cv2.INTER_NEAREST)
         frame = cv2.cvtColor(code, cv2.COLOR_GRAY2BGR)
         result = qr_pipeline.QRResult()
-        fake_camera = SimpleNamespace(get_frame=lambda: (1, frame))
+        fake_camera = SimpleNamespace(get_frame=lambda: (1, frame, 123))
         worker = qr_pipeline.QRDecodeWorker(fake_camera, result, cfg.QR_RUNTIME['decode_fps'])
         def one_frame():
             worker.running = False
-            return 1, frame
+            return 1, frame, 123
         fake_camera.get_frame = one_frame
         with patch.object(worker, '_bind_cpu'), patch.object(qr_pipeline.time, 'sleep'):
             worker.run()
@@ -466,7 +569,7 @@ class CameraAndCalibrationTests(unittest.TestCase):
         self.assertEqual(snapshot['text'], text)
         pipeline = qr_pipeline.QRPipeline()
         pipeline.result = result
-        canvas, extra, _ = pipeline._render_display(frame)
+        canvas, extra, _ = pipeline._render_display(frame, 123)
         self.assertEqual(canvas.shape, frame.shape)
         self.assertEqual(extra['text'], text)
         self.assertEqual(pipeline.result_json()['text'], text)
@@ -496,6 +599,90 @@ class CameraAndCalibrationTests(unittest.TestCase):
         self.assertEqual(a['mm_per_pixel'], 2 * b['mm_per_pixel'])
 
 
+class QtWindowTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from PySide6.QtWidgets import QApplication
+        cls.qt_app = QApplication.instance() or QApplication([])
+
+    def make_window(self, pipeline, state=cfg.STATE_RING, active=True, error=""):
+        from qt_window import QtVisionWindow
+        controller = SimpleNamespace(
+            status=lambda: {
+                'state_code': state,
+                'active': active,
+                'error': error,
+                'pipeline': pipeline.status() if pipeline else {},
+            },
+            get_pipeline=lambda: pipeline,
+            set_state=lambda value: None,
+            stop=lambda: None,
+        )
+        return QtVisionWindow(controller)
+
+    def test_state_button_labels_and_ring_frame_mapping(self):
+        jpeg = encode_jpeg(np.zeros((20, 30, 3), np.uint8), 80)
+        pipeline = SimpleNamespace(
+            contour_jpeg=lambda: jpeg,
+            display_jpeg=lambda: jpeg,
+            main_jpeg=lambda: jpeg,
+            status=lambda: {'camera': {'output_resolution': [30, 20], 'reconnects': 0}},
+        )
+        window = self.make_window(pipeline)
+        self.addCleanup(window.close)
+        self.assertEqual(len(window._buttons), 4)
+        window.show_fullscreen()
+        self.assertTrue(window.isFullScreen())
+        self.assertEqual(window._pipeline_jpeg(cfg.STATE_RING, pipeline), jpeg)
+        self.assertEqual(window._pipeline_jpeg(cfg.STATE_QR, pipeline), jpeg)
+        self.assertEqual(window._pipeline_jpeg(cfg.STATE_COLOR, pipeline), jpeg)
+        self.assertEqual(window._pipeline_jpeg(cfg.STATE_COLOR_YOLO, pipeline), jpeg)
+
+    def test_failed_switch_keeps_window_alive(self):
+        from qt_window import QtVisionWindow
+        calls = []
+        controller = SimpleNamespace(
+            status=lambda: {'state_code': cfg.STATE_RING, 'active': False, 'error': 'camera failed', 'pipeline': {}},
+            get_pipeline=lambda: None,
+            set_state=lambda value: (_ for _ in ()).throw(RuntimeError('switch failed')),
+            stop=lambda: None,
+        )
+        window = QtVisionWindow(controller)
+        self.addCleanup(window.close)
+        window.select_state(cfg.STATE_QR)
+        self.assertIn('切换失败', window.error_label.text())
+        self.assertFalse(any(button.isChecked() for button in window._buttons.values()))
+
+class StateControllerSelectionTests(unittest.TestCase):
+    def test_all_four_states_are_exclusive(self):
+        controller = StateController()
+        created = []
+
+        def make_pipeline(state):
+            pipeline = SimpleNamespace(
+                state_name="state-%02x" % state,
+                started=False,
+                stopped=False,
+                start=lambda: setattr(pipeline, "started", True),
+                stop=lambda: setattr(pipeline, "stopped", True),
+                status=lambda: {"state": state},
+            )
+            created.append(pipeline)
+            return pipeline
+
+        with patch.object(controller, "_create_pipeline", side_effect=make_pipeline):
+            for state in (cfg.STATE_RING, cfg.STATE_QR, cfg.STATE_COLOR, cfg.STATE_COLOR_YOLO):
+                controller.set_state(state)
+                self.assertEqual(controller.get_state(), state)
+                self.assertIs(controller.get_pipeline(), created[-1])
+                self.assertTrue(created[-1].started)
+                if len(created) > 1:
+                    self.assertTrue(created[-2].stopped)
+        controller.stop()
+        self.assertTrue(created[-1].stopped)
+
+
 if __name__ == '__main__':
     unittest.main()
+
 

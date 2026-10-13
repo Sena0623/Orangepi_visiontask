@@ -1,6 +1,6 @@
 """Ring detection: one API, contour/Hough algorithms, native input coordinates.
 
-process(frame[, method]) -> (2W x 3H debug canvas, detection dict, milliseconds).
+process(frame[, method]) -> (2W x 2H debug canvas, detection dict, milliseconds).
 No algorithm resizes the input. All pixel thresholds live in runtime_config.
 """
 import math
@@ -48,9 +48,11 @@ def _result(frame, method, circles, ellipses):
 
 
 def _compose(frame, tiles):
-    """Preserve the two-column, three-row layouts, without a fixed panel size."""
+    """Compose the four ring diagnostics tiles as a 2x2 grid."""
+    if len(tiles) != 4:
+        raise ValueError("ring debug canvas requires exactly four tiles")
     height, width = frame.shape[:2]
-    canvas = np.zeros((3 * height, 2 * width, 3), dtype=np.uint8)
+    canvas = np.zeros((2 * height, 2 * width, 3), dtype=np.uint8)
     for index, tile in enumerate(tiles):
         if tile.ndim == 2:
             tile = cv2.cvtColor(tile, cv2.COLOR_GRAY2BGR)
@@ -98,14 +100,18 @@ def process_contour(frame):
         cv2.putText(overlay, "R%d %d,%d" % (index, x, y),
                     (x + 8, max(15, y - 8)), cv2.FONT_HERSHEY_SIMPLEX,
                     0.4, 255, 1, cv2.LINE_AA)
-    canvas = _compose(frame, [gray, edges, overlay, overlay, frame, overlay])
+    canvas = _compose(frame, [frame, gray, edges, overlay])
     height, width = frame.shape[:2]
-    cv2.putText(canvas, "CONTOUR_REFERENCE", (width, 2 * height + 20),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 1)
-    cv2.putText(canvas, "candidates:%d group:%d time:%dms"
-                % (len(candidates), len(candidates), round(elapsed_ms)),
-                (width, 2 * height + 44), cv2.FONT_HERSHEY_SIMPLEX,
-                0.52, (255, 255, 255), 1)
+    cv2.putText(canvas, "ORIGINAL", (8, 22), cv2.FONT_HERSHEY_SIMPLEX,
+                0.55, (0, 255, 255), 1, cv2.LINE_AA)
+    cv2.putText(canvas, "GRAY", (width + 8, 22), cv2.FONT_HERSHEY_SIMPLEX,
+                0.55, (0, 255, 255), 1, cv2.LINE_AA)
+    cv2.putText(canvas, "EDGES", (8, height + 22), cv2.FONT_HERSHEY_SIMPLEX,
+                0.55, (0, 255, 255), 1, cv2.LINE_AA)
+    cv2.putText(canvas, "CONTOUR_REFERENCE candidates:%d time:%dms"
+                % (len(candidates), round(elapsed_ms)),
+                (width + 8, height + 22), cv2.FONT_HERSHEY_SIMPLEX,
+                0.45, (0, 255, 255), 1, cv2.LINE_AA)
     circles = [[*center, min(float(e[1][0]), float(e[1][1])) / 2.0]
                for e, center in candidates]
     ellipses = [_ellipse_json(e) for e, _ in candidates]
@@ -142,13 +148,17 @@ def process_hough(frame):
             cv2.circle(tile, (x, y), radius, (0, 0, 255), 2)
             cv2.drawMarker(tile, (x, y), (255, 0, 0), cv2.MARKER_CROSS, 10, 2)
     elapsed_ms = (time.perf_counter() - started) * 1000.0
-    canvas = _compose(frame, [sobel, binary, morph, hough_vis, overlay])
+    canvas = _compose(frame, [frame, sobel, morph, overlay])
     height, width = frame.shape[:2]
-    cv2.putText(canvas, "time:%dms" % round(elapsed_ms), (width, 2 * height + 20),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 1)
-    cv2.putText(canvas, "fps:%.4f" % (1000.0 / max(elapsed_ms, 0.001)),
-                (width, 2 * height + 60), cv2.FONT_HERSHEY_SIMPLEX,
-                0.7, (255, 255, 255), 1)
+    cv2.putText(canvas, "ORIGINAL", (8, 22), cv2.FONT_HERSHEY_SIMPLEX,
+                0.55, (0, 255, 255), 1, cv2.LINE_AA)
+    cv2.putText(canvas, "SOBEL", (width + 8, 22), cv2.FONT_HERSHEY_SIMPLEX,
+                0.55, (0, 255, 255), 1, cv2.LINE_AA)
+    cv2.putText(canvas, "MORPHOLOGY", (8, height + 22), cv2.FONT_HERSHEY_SIMPLEX,
+                0.55, (0, 255, 255), 1, cv2.LINE_AA)
+    cv2.putText(canvas, "HOUGH time:%dms" % round(elapsed_ms),
+                (width + 8, height + 22), cv2.FONT_HERSHEY_SIMPLEX,
+                0.55, (0, 255, 255), 1, cv2.LINE_AA)
     return canvas, _result(frame, "HOUGH_CIRCLES", circles, []), elapsed_ms
 
 

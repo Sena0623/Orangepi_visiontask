@@ -43,13 +43,13 @@ class LatestFrameView(threading.Thread):
         period = 1.0 / self.target_fps
         while self.running:
             started = time.perf_counter()
-            frame_id, frame = self.camera.get_frame()
+            frame_id, frame, captured_at_ns = self.camera.get_frame()
             if frame is None or frame_id == self._last_frame_id:
                 time.sleep(0.002)
                 continue
             self._last_frame_id = frame_id
             try:
-                canvas, extra, render_ms = self.render_frame(frame)
+                canvas, extra, render_ms = self.render_frame(frame, captured_at_ns)
                 jpeg = encode_jpeg(canvas, self.jpeg_quality)
                 if jpeg is None:
                     raise RuntimeError("JPEG编码失败")

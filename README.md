@@ -26,8 +26,9 @@ ring_pipeline.py
  └→ 独立YOLO线程 → 模型推理/数字画面（不重复检测圆环）
 
 qr_pipeline.py → 独立解码线程 + 显示线程
-color_pipeline.py → 颜色候选/稳定判定 → task_id=1
-stm32_serial.py → 共享USB-TTL连接、8字节数据包和失败重连
+color_pipeline.py → 颜色候选/稳定判定（仅显示）
+color_yolo_pipeline.py → 六色模型/稳定判定 → task_id=1
+stm32_serial.py → 共享USB-TTL连接、10字节数据包和失败重连
 
 capture.py → 原始MJPEG抓拍/编码、会话、连拍、ZIP下载
            └→ web.capture（接收抓拍服务，不创建摄像头）
@@ -100,13 +101,23 @@ RING_INDEX = 0      # 候选列表索引，不是跨帧稳定对象编号
 `contour_fps`这个历史键供两种算法共用，同时保持原网页/状态接口兼容。
 
 ```python
-uart(item_id, x, y, task_id=2)  # 任务二：当前帧像素偏移
-uart(item_id, x, y, task_id=1)  # 任务一：既有毫米偏移
+uart(item_id, x, y, task_id=2, captured_at_ns=captured_at_ns)  # 圆环：像素偏移
+uart(item_id, x, y, task_id=1, captured_at_ns=captured_at_ns)  # 六色 YOLO：像素偏移
 ```
 
-协议不变：`AA 55 task_id item_id x_low x_high y_low y_high`，坐标为小端signed int16。
-任务二：X向右为正、Y向上为正；任务一保留自己的像素目标点、毫米比例和锁定范围。
+协议现为 10 字节：`AA 55 task_id item_id x_low x_high y_low y_high delay_low delay_high`。
+坐标为小端 signed int16，末尾 `delay_ms` 为小端 uint16，表示对应帧从摄像头 `cap.read()` 成功完成到串口开始写入前的毫秒数，超过 65535 ms 时饱和。
+STM32 接收端必须同步按 10 字节解析；当前工程只包含香橙派发送端。
+两个当前发送路径均使用当前帧像素偏移，X向右为正、Y向上为正。
 `x_mm/y_mm`函数形参名为旧调用兼容保留，单位以任务约定为准。
+
+采集接口现在返回 `(frame_id, frame, captured_at_ns)`，处理回调接收 `(frame, captured_at_ns)`。
+时间戳在读帧后立即由 `time.monotonic_ns()` 取得，与帧一起在同一把锁下发布，不使用墙上时钟，也不从后续帧重新取时间。
+延时包含该帧在最新帧缓存中等待、预处理、检测/推理、目标选择、串口锁等待和打开端口的耗时；每次重试在写入前重新计算。
+不包含相机曝光/USB读取之前的耗时、串口写入及 `flush()`、发送后的 JPEG 编码或网络推流。
+六色 YOLO 稳定 5 帧后，记录的是触发发送的当前帧延时，不是从第 1 帧开始的整个稳定等待时长。
+`uart()` 仍返回成功写入尝试的完整 packet bytes；`/health` 的 `pipeline.serial.delay_ms` 和六色 YOLO 结果接口显示包尾采用的值，未发送时 `serial` 为 null。
+例如任务二 item_id=1、x=10、y=-20、delay_ms=50：`AA 55 02 01 0A 00 EC FF 32 00`。
 
 系统配置保留默认`/dev/ttyUSB0`、115200，以及`STM32_SERIAL_PORT` / `STM32_SERIAL_BAUD`环境变量覆盖。
 写入失败会丢弃旧句柄并立即重试一次，失败仍交给调用方；以后发送继续尝试打开，不阻塞等待USB出现。
@@ -141,3 +152,23 @@ uart(item_id, x, y, task_id=1)  # 任务一：既有毫米偏移
 新增状态 `0x04`，使用独立模型 `/home/orangepi/work/cam_demo/model/color_best128.onnx`。用户需要手动上传模型；原有 `model/best.onnx` 不变。模型输入为 `128×128`，输出形状为 `(1, 10, 336)`。模型标签映射为 `0 BLACK`、`1 BLUE`、`2 GREEN`、`3 LIGHT BLUE`、`4 RED`、`5 YELLOW`，任务一编号对应 `1..6`。
 
 进入状态后访问 `/color_yolo/video_feed`、`/color_yolo/snapshot`、`/color_yolo/result`。任务一串口由该状态发送，使用当前帧像素偏移、X向右为正、Y向上为正；LAB 六色状态 `0x03` 仍显示识别结果，但不再发送任务一串口。
+
+## 九、界面布局与串口行为
+
+- 本地 Qt 窗口以全屏模式覆盖 Xfce 顶部面板，完整占用 800×480 屏幕；
+- 圆环画面为 2×2 四宫格：原图、灰度、边缘、检测叠加；
+- 圆环有效检测发送任务二 `task_id=2`；
+- 颜色 YOLO 目标稳定 5 帧后发送任务一 `task_id=1`；
+- 两种模式继续使用原有串口断联重试逻辑。
+
+## 八、800×480 触摸终端
+
+`main.py` 现在同时启动原生 PySide6 触摸界面和后台 Flask 诊断接口。运行主程序后，800×480 屏幕底部提供四个状态按钮，分别选择 `0x01` 圆环、`0x02` 二维码、`0x03` 颜色、`0x04` 颜色 YOLO；任意时刻只启动一个 pipeline，屏幕只显示当前状态的主识别画面。
+
+```bash
+cd /home/orangepi/work/cam_demo
+.venv/bin/python main.py
+```
+
+部署和 systemd 开机自启动见 `DEPLOYMENT.md`，现场触摸操作见 `USER_MANUAL.md`，服务单元为 `deploy/cam-demo.service`。Flask 的 `/health`、`/snapshot`、`/video_feed` 及既有状态接口继续保留，用于远程诊断，不参与本地触摸画面显示。
+
