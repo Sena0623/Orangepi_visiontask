@@ -100,7 +100,9 @@ class QtVisionWindow(QMainWindow):
         self._buttons: dict[int, QPushButton] = {}
         self._mode = mode
         self._press_origin: QPoint | None = None
+        self._press_stamp = None
         self._long_fired = False
+        self._suppress_click = False
         self._build_ui()
 
         self._long_press_timer = QTimer(self)
@@ -180,7 +182,7 @@ class QtVisionWindow(QMainWindow):
             button = QPushButton(label)
             button.setCheckable(True)
             button.setAutoExclusive(True)
-            button.clicked.connect(lambda checked=False, value=state: self.select_state(value))
+            button.clicked.connect(lambda checked=False, value=state: self._on_state_clicked(value))
             self._buttons[state] = button
             buttons.addWidget(button, 1)
         root.addLayout(buttons)
@@ -327,10 +329,12 @@ class QtVisionWindow(QMainWindow):
             if kind == QEvent.Type.MouseButtonPress and event.button() != Qt.MouseButton.LeftButton:
                 return False
             point = self._event_point(event)
-            if point is not None and self._press_origin is None:
-                self._press_origin = point
-                self._long_fired = False
-                self._long_press_timer.start()
+            if point is None or event.timestamp() == self._press_stamp:
+                return False
+            self._press_stamp = event.timestamp()
+            self._press_origin = point
+            self._long_fired = False
+            self._long_press_timer.start()
             return False
 
         if kind in (QEvent.Type.MouseMove, QEvent.Type.TouchUpdate):
@@ -352,8 +356,8 @@ class QtVisionWindow(QMainWindow):
             self._press_origin = None
             self._long_fired = False
             if fired:
-                self._release_buttons()
-                return True
+                self._suppress_click = True
+                QTimer.singleShot(0, self._clear_click_suppression)
             return False
 
         return False
@@ -365,11 +369,13 @@ class QtVisionWindow(QMainWindow):
         points = event.points()
         return points[0].globalPosition().toPoint() if points else None
 
-    def _release_buttons(self):
-        """Drop the pressed look of a button whose release was swallowed by a long press."""
-        for button in self._buttons.values():
-            if button.isDown():
-                button.setDown(False)
+    def _on_state_clicked(self, state: int):
+        if self._suppress_click:
+            return
+        self.select_state(state)
+
+    def _clear_click_suppression(self):
+        self._suppress_click = False
 
     def _on_long_press(self):
         self._long_fired = True

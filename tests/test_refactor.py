@@ -861,6 +861,18 @@ class ScanModeWindowTests(unittest.TestCase):
         self.assertFalse(button.isDown())
         self.assertFalse(button.isChecked())
 
+    def test_tap_after_long_press_still_selects_debug_button(self):
+        from PySide6.QtCore import QPoint
+        from PySide6.QtTest import QTest
+        window, controller = self.make_window()
+        self.press(window, (400, 240))
+        QTest.qWait(1700)
+        self.release(window, (400, 240))
+        QTest.qWait(50)
+        self.assertIs(window._stack.currentWidget(), window._debug_page)
+        QTest.mouseClick(window._buttons[cfg.STATE_COLOR], Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(10, 10))
+        self.assertIn(("set_state", cfg.STATE_COLOR), controller.calls)
+
     def test_long_press_again_in_debug_returns_to_scan(self):
         from PySide6.QtTest import QTest
         window, controller = self.make_window()
@@ -872,6 +884,17 @@ class ScanModeWindowTests(unittest.TestCase):
         self.release(window, (400, 240))
         self.assertIs(window._stack.currentWidget(), window._scan_page)
         self.assertEqual(controller.calls[-2:], [("stop",), ("set_state", cfg.SCAN_STATE)])
+
+    def test_new_press_after_lost_release_can_still_long_press(self):
+        from PySide6.QtTest import QTest
+        window, _ = self.make_window()
+        self.press(window, (400, 240))
+        QTest.qWait(1700)
+        self.assertIs(window._stack.currentWidget(), window._debug_page)
+        self.press(window, (400, 240))
+        QTest.qWait(1700)
+        self.assertIs(window._stack.currentWidget(), window._scan_page)
+        self.release(window, (400, 240))
 
     def test_moving_beyond_tolerance_cancels_long_press(self):
         from PySide6.QtTest import QTest
