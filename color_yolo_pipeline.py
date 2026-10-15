@@ -1,5 +1,4 @@
-"""Six-color YOLO state: display detections and drive task-1 serial output."""
-import logging
+"""Six-color YOLO state: display every detection and publish them for the serial worker."""
 import time
 
 import cv2
@@ -8,10 +7,8 @@ import runtime_config
 import system_config
 import yolo
 from camera import CameraSession
-from stm32_serial import close_uart, uart
+from stm32_serial import SerialOutput, target_offset
 from view import LatestFrameView
-
-log = logging.getLogger("color_yolo_pipeline")
 
 
 class ColorYoloPipeline:
@@ -21,9 +18,8 @@ class ColorYoloPipeline:
         self.camera = CameraSession("color_yolo_camera", "六色物料YOLO识别", system_config.RING_CAMERA_DEVICE, runtime_config.COLOR_YOLO_RUNTIME)
         self.model = None
         self.display_view = None
-        self._history = []
-        self._last_uart_error_time = 0.0
-        self.last_result = {"detections": [], "selected": None, "serial": None}
+        self.serial_output = SerialOutput()
+        self.last_result = {"detections": []}
 
     def start(self):
         try:
@@ -38,62 +34,6 @@ class ColorYoloPipeline:
             self.stop()
             raise
 
-    @staticmethod
-    def _center(detection):
-        x1, y1, x2, y2, confidence, class_id = detection
-        return ((x1 + x2) / 2.0, (y1 + y2) / 2.0, confidence, class_id)
-
-    def _target_center(self, frame_shape):
-        h, w = frame_shape[:2]
-        rx, ry = runtime_config.RING_TARGET_CENTER_RATIO
-        return w * rx, h * ry
-
-    def _stable_selection(self, detections, frame_shape):
-        if not detections:
-            self._history = []
-            return None
-        tx, ty = self._target_center(frame_shape)
-        selected = min((self._center(d) for d in detections), key=lambda c: (c[0] - tx) ** 2 + (c[1] - ty) ** 2)
-        cx, cy, confidence, class_id = selected
-        tolerance = runtime_config.COLOR_YOLO_STABLE_TOLERANCE
-        if self._history:
-            last_class, last_x, last_y = self._history[-1]
-            if class_id != last_class or abs(cx - last_x) > tolerance or abs(cy - last_y) > tolerance:
-                self._history = []
-        self._history.append((class_id, cx, cy))
-        self._history = self._history[-runtime_config.COLOR_YOLO_STABLE_FRAMES:]
-        if len(self._history) < runtime_config.COLOR_YOLO_STABLE_FRAMES:
-            return None
-        classes = [x[0] for x in self._history]
-        xs, ys = [x[1] for x in self._history], [x[2] for x in self._history]
-        if len(set(classes)) != 1 or max(xs) - min(xs) > tolerance or max(ys) - min(ys) > tolerance:
-            return None
-        return {"class_id": int(class_id), "color": runtime_config.COLOR_YOLO_CLASS_NAMES[class_id], "center": [round(cx, 2), round(cy, 2)], "confidence": round(float(confidence), 4)}
-
-    def _send_task1(self, selected, frame_shape, captured_at_ns):
-        if selected is None:
-            self.last_result["serial"] = None
-            return
-        tx, ty = self._target_center(frame_shape)
-        cx, cy = selected["center"]
-        item_id = runtime_config.COLOR_YOLO_CLASS_TO_TASK1_ID[selected["class_id"]]
-        x = round(cx - tx)
-        y = round(-(cy - ty))
-        try:
-            packet = uart(
-                item_id, x, y, task_id=1, captured_at_ns=captured_at_ns,
-            )
-            self.last_result["serial"] = {
-                "task_id": 1, "item_id": item_id, "x": x, "y": y,
-                "delay_ms": int.from_bytes(packet[-2:], "little"),
-            }
-        except Exception as exc:
-            self.last_result["serial"] = {"task_id": 1, "item_id": item_id, "x": x, "y": y, "error": str(exc)}
-            now = time.monotonic()
-            if now - self._last_uart_error_time >= 5.0:
-                log.warning("STM32 USB serial send failed: %s", exc)
-                self._last_uart_error_time = now
-
     def _render(self, frame, captured_at_ns):
         started = time.perf_counter()
         # Use inference only here. The generic Yolo.process() already draws a
@@ -105,13 +45,18 @@ class ColorYoloPipeline:
             frame, None, fx=self.model.upscale, fy=self.model.upscale,
             interpolation=cv2.INTER_LINEAR,
         )
-        selected = self._stable_selection(detections, frame.shape)
-        self.last_result = {"detections": [], "selected": selected, "serial": None}
-        self._send_task1(selected, frame.shape, captured_at_ns)
+        targets = []
+        for x1, y1, x2, y2, _confidence, class_id in detections:
+            center = ((x1 + x2) / 2.0, (y1 + y2) / 2.0)
+            item_id = runtime_config.COLOR_YOLO_CLASS_TO_TASK1_ID[class_id]
+            targets.append((item_id, *target_offset(center, frame.shape)))
+        self.serial_output.publish(targets, captured_at_ns=captured_at_ns)
+
+        self.last_result = {"detections": []}
         for x1, y1, x2, y2, confidence, class_id in detections:
-            color = (0, 255, 0) if selected and class_id == selected["class_id"] else (255, 128, 0)
             p1 = (int(x1 * self.model.upscale), int(y1 * self.model.upscale))
             p2 = (int(x2 * self.model.upscale), int(y2 * self.model.upscale))
+            color = (255, 128, 0)
             cv2.rectangle(canvas, p1, p2, color, 2)
             label = "%s %.2f" % (runtime_config.COLOR_YOLO_CLASS_NAMES[class_id], confidence)
             cv2.putText(canvas, label, (p1[0], max(18, p1[1] - 5)),
@@ -135,6 +80,9 @@ class ColorYoloPipeline:
     def main_jpeg(self):
         return self.display_view.get_jpeg() if self.display_view else None
 
+    def serial_result(self):
+        return self.serial_output.snapshot()
+
     def status(self):
         return {"state": runtime_config.STATE_COLOR_YOLO, "name": self.state_name, "camera": self.camera.status(), "display": self.display_view.status() if self.display_view else {}, **self.last_result}
 
@@ -146,7 +94,4 @@ class ColorYoloPipeline:
             self.display_view.stop()
         self.display_view = None
         self.model = None
-        self._history = []
         self.camera.stop()
-        close_uart()
-
