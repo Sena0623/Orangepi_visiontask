@@ -1,4 +1,4 @@
-"""Generic STM32 serial sender with USB reconnect support. Send only; receiving is not implemented."""
+"""STM32 USB-TTL protocol: fixed 5-byte requests in, variable-length results out."""
 import struct
 import threading
 import time
@@ -8,8 +8,25 @@ import serial
 import runtime_config
 import system_config
 
-_FRAME_HEADER = bytes((0xAA, 0x55))
-_TASK_ITEM_RANGES = {1: (1, 6), 2: (1, 3)}
+
+FRAME_HEADER = b"\xAA\x55"
+FRAME_TAIL = b"\x55\xAA"
+REQUEST_LENGTH = 5
+MAX_COUNT = 255
+REQUEST_TASKS = (
+    runtime_config.STATE_RING,
+    runtime_config.STATE_QR,
+    runtime_config.STATE_COLOR,
+    runtime_config.STATE_COLOR_YOLO,
+)
+# 默认模式只响应二维码请求；调试页“等待请求”模式使用 REQUEST_TASKS。
+SCAN_REQUEST_TASKS = (runtime_config.STATE_QR,)
+VISUAL_TASKS = (
+    runtime_config.STATE_RING,
+    runtime_config.STATE_COLOR,
+    runtime_config.STATE_COLOR_YOLO,
+)
+
 _serial = None
 _serial_lock = threading.Lock()
 
@@ -38,18 +55,31 @@ def _close_serial_unlocked():
             _serial = None
 
 
-def _write_with_retry(build_packet):
-    """Write one packet; a failed handle is discarded and the write retried once.
+def close_uart():
+    """Close the shared connection; the next call opens it again."""
+    with _serial_lock:
+        _close_serial_unlocked()
 
-    ``build_packet`` runs after the port is opened on each attempt, so time-stamped
-    fields are computed at the moment of writing.
-    """
+
+def read_available():
+    """Return bytes already waiting on the port without blocking."""
+    with _serial_lock:
+        try:
+            port = _get_serial()
+            waiting = port.in_waiting
+            return port.read(waiting) if waiting else b""
+        except (serial.SerialException, OSError):
+            _close_serial_unlocked()
+            raise
+
+
+def send_packet(packet):
+    """Write one complete frame; a failed handle is dropped and retried once."""
     with _serial_lock:
         last_error = None
         for _attempt in range(2):
             try:
                 port = _get_serial()
-                packet = build_packet()
                 port.write(packet)
                 port.flush()
                 return packet
@@ -59,65 +89,111 @@ def _write_with_retry(build_packet):
         raise last_error
 
 
-def _elapsed_ms(captured_at_ns):
-    return min(0xFFFF, max(0, (time.monotonic_ns() - int(captured_at_ns)) // 1_000_000))
+def parse_requests(buffer, allowed=REQUEST_TASKS):
+    """Consume complete request frames from ``buffer`` and return their task codes.
 
-
-def uart(item_id, x_mm, y_mm, task_id=1, *, captured_at_ns):
-    """Send one result using the common 10-byte STM32 packet.
-
-    Packet format: ``AA 55 task_id item_id x_low x_high y_low y_high delay_low delay_high``.
-    Task 1 accepts item IDs 1..6; task 2 accepts IDs 1..3. Both current callers
-    send current-frame pixel offsets as signed int16. The final uint16 is elapsed milliseconds
-    from capture completion to immediately before the successful write attempt.
-    x_mm/y_mm argument names remain available for older callers.
-    A failed handle is discarded and this call retries once using the configured
-    serial path. The delay is recomputed after opening the port on each attempt.
+    Only task codes in ``allowed`` are returned. Bytes that do not form a valid
+    request are skipped one at a time, so a corrupted or partial frame cannot
+    block the frames that follow it.
     """
-    task_id = int(task_id)
-    item_id = int(item_id)
-    valid_range = _TASK_ITEM_RANGES.get(task_id)
-    if valid_range is None:
-        raise ValueError("task_id must be 1 or 2")
-    if not valid_range[0] <= item_id <= valid_range[1]:
-        raise ValueError(
-            "item_id must be in %d..%d for task_id %d"
-            % (valid_range[0], valid_range[1], task_id)
-        )
+    tasks = []
+    while True:
+        start = buffer.find(FRAME_HEADER)
+        if start < 0:
+            buffer[:] = buffer[-1:] if buffer[-1:] == b"\xAA" else b""
+            return tasks
+        del buffer[:start]
+        if len(buffer) < REQUEST_LENGTH:
+            return tasks
+        if buffer[3:5] == FRAME_TAIL and buffer[2] in allowed:
+            tasks.append(buffer[2])
+            del buffer[:REQUEST_LENGTH]
+        else:
+            del buffer[0]
 
-    x_mm = max(-32768, min(32767, int(x_mm)))
-    y_mm = max(-32768, min(32767, int(y_mm)))
-    payload = _FRAME_HEADER + struct.pack("<BBhh", task_id, item_id, x_mm, y_mm)
-    return _write_with_retry(lambda: payload + struct.pack("<H", _elapsed_ms(captured_at_ns)))
+
+def _clamp_int16(value):
+    return max(-32768, min(32767, int(value)))
 
 
-def send_manual_plan(obstacles_mm):
-    """Send the manual-plan obstacle list to the STM32 (task 0x05).
+def _delay_ms(captured_at_ns):
+    elapsed = (time.monotonic_ns() - int(captured_at_ns)) // 1_000_000
+    return max(0, min(0xFFFF, elapsed))
 
-    Frame: ``AA 55 05 count (x_low x_high y_low y_high) * count``, coordinates are
-    signed int16 little-endian in mm. Coordinates use the PC route_sim frame: origin
-    bottom-left, x right, y up. The start zone is not sent; the STM32 plans for zone 2.
-    Planning happens on the STM32, not on this board.
+
+def build_targets_packet(task, targets, captured_at_ns):
+    """Visual result: header, task, count, [id, x, y]*, delay_ms, tail.
+
+    Coordinates are signed int16 pixel offsets; all integers are little-endian.
+    ``delay_ms`` is the time from frame capture to packet construction.
     """
-    points = [(_checked_mm(x_mm), _checked_mm(y_mm)) for x_mm, y_mm in obstacles_mm]
-    if len(points) > runtime_config.MANUAL_PLAN_MAX_OBSTACLES:
+    task = int(task)
+    if task not in VISUAL_TASKS:
+        raise ValueError("visual task must be 0x01, 0x03 or 0x04")
+    items = list(targets)[:MAX_COUNT]
+    packet = bytearray(FRAME_HEADER + bytes((task, len(items))))
+    for item_id, x_px, y_px in items:
+        if not 0 <= int(item_id) <= 255:
+            raise ValueError("object id must fit in one byte")
+        packet += struct.pack("<Bhh", int(item_id), _clamp_int16(x_px), _clamp_int16(y_px))
+    packet += struct.pack("<H", _delay_ms(captured_at_ns))
+    packet += FRAME_TAIL
+    return bytes(packet)
+
+
+def build_qr_packet(text):
+    """QR result: header, 0x02, length, UTF-8 content, tail. Empty means ``0``."""
+    content = (text or "").encode("utf-8")
+    if len(content) > MAX_COUNT:
+        content = content[:MAX_COUNT].decode("utf-8", "ignore").encode("utf-8")
+    if not content:
+        content = b"0"
+    return FRAME_HEADER + bytes((runtime_config.STATE_QR, len(content))) + content + FRAME_TAIL
+
+
+def build_manual_plan_packet(points):
+    """Path-planning obstacles: header, 0x05, count, [x, y]*count, tail.
+
+    Points are integer millimetres with the origin at the bottom-right of the map.
+    Each coordinate must fit signed int16 and the count is limited to
+    MANUAL_PLAN_MAX_OBSTACLES. Invalid input raises before anything is written.
+    """
+    items = [(int(x_mm), int(y_mm)) for x_mm, y_mm in points]
+    if len(items) > runtime_config.MANUAL_PLAN_MAX_OBSTACLES:
         raise ValueError(
             "obstacle count %d exceeds limit %d"
-            % (len(points), runtime_config.MANUAL_PLAN_MAX_OBSTACLES)
+            % (len(items), runtime_config.MANUAL_PLAN_MAX_OBSTACLES)
         )
-    body = struct.pack("<BB", runtime_config.TASK_MANUAL_PLAN, len(points))
-    body += b"".join(struct.pack("<hh", x_mm, y_mm) for x_mm, y_mm in points)
-    return _write_with_retry(lambda: _FRAME_HEADER + body)
+    packet = bytearray(FRAME_HEADER + bytes((runtime_config.STATE_MANUAL_PLAN, len(items))))
+    for x_mm, y_mm in items:
+        if not (-32768 <= x_mm <= 32767 and -32768 <= y_mm <= 32767):
+            raise ValueError("coordinate outside int16: (%d, %d)" % (x_mm, y_mm))
+        packet += struct.pack("<hh", x_mm, y_mm)
+    packet += FRAME_TAIL
+    return bytes(packet)
 
 
-def _checked_mm(value):
-    value = int(value)
-    if not -32768 <= value <= 32767:
-        raise ValueError("coordinate %d mm is outside int16" % value)
-    return value
+def target_offset(point, frame_shape):
+    """Pixel offset from the configured target center; right and up are positive."""
+    height, width = frame_shape[:2]
+    ratio_x, ratio_y = runtime_config.RING_TARGET_CENTER_RATIO
+    x, y = point
+    return round(x - width * ratio_x), round(-(y - height * ratio_y))
 
 
-def close_uart():
-    """Close the shared connection; the next ``uart`` call opens it again."""
-    with _serial_lock:
-        _close_serial_unlocked()
+class SerialOutput:
+    """Latest published result. One render thread writes; the serial worker reads."""
+
+    def __init__(self):
+        self._result = {"seq": 0, "targets": [], "text": "", "captured_at_ns": 0}
+
+    def publish(self, targets=(), text="", captured_at_ns=0):
+        self._result = {
+            "seq": self._result["seq"] + 1,
+            "targets": list(targets),
+            "text": text,
+            "captured_at_ns": captured_at_ns,
+        }
+
+    def snapshot(self):
+        return self._result

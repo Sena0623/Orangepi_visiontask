@@ -1,5 +1,4 @@
 """Ring page pipeline: reference contour view plus independent YOLO view."""
-import logging
 import threading
 import time
 
@@ -11,10 +10,8 @@ import system_config
 import yolo
 from camera import CameraSession
 from view import LatestFrameView
-from stm32_serial import close_uart, uart
+from stm32_serial import SerialOutput, target_offset
 from image_output import encode_jpeg
-
-log = logging.getLogger("ring_pipeline")
 
 
 class RingPipeline:
@@ -30,10 +27,9 @@ class RingPipeline:
         self.contour_view = None
         self.yolo_view = None
         self.yolo_model = None
-        self._last_uart_error_time = 0.0
         self._raw_overlay_jpeg = None
         self._raw_overlay_lock = threading.Lock()
-        self.last_serial = None
+        self.serial_output = SerialOutput()
 
     def start(self):
         try:
@@ -66,44 +62,10 @@ class RingPipeline:
 
     @staticmethod
     def target_center(frame_shape):
-        """Shared center for both the display marker and task-2 pixel offsets."""
+        """Shared center for the display marker and serial pixel offsets."""
         height, width = frame_shape[:2]
         ratio_x, ratio_y = runtime_config.RING_TARGET_CENTER_RATIO
         return width * ratio_x, height * ratio_y
-
-    def _send_task2_ring_center(self, detection, frame_shape, captured_at_ns):
-        """Send the selected ring center as task-2 coordinates."""
-        self.last_serial = None
-        centers = detection["centers"]
-        if not centers:
-            return
-        if runtime_config.RING_INDEX < 0 or runtime_config.RING_INDEX >= len(centers):
-            return
-
-        center_x, center_y = centers[runtime_config.RING_INDEX]
-        target_x, target_y = self.target_center(frame_shape)
-        x_px = round(center_x - target_x)
-        y_px = round(-(center_y - target_y))
-
-        try:
-            packet = uart(
-                runtime_config.TASK2_NUMBER_ID, x_px, y_px, task_id=2,
-                captured_at_ns=captured_at_ns,
-            )
-            self.last_serial = {
-                "task_id": 2, "item_id": runtime_config.TASK2_NUMBER_ID,
-                "x": x_px, "y": y_px,
-                "delay_ms": int.from_bytes(packet[-2:], "little"),
-            }
-        except Exception as exc:
-            self.last_serial = {
-                "task_id": 2, "item_id": runtime_config.TASK2_NUMBER_ID,
-                "x": x_px, "y": y_px, "error": str(exc),
-            }
-            now = time.monotonic()
-            if now - self._last_uart_error_time >= 5.0:
-                log.warning("STM32 USB serial send failed: %s", exc)
-                self._last_uart_error_time = now
 
     def _update_raw_overlay(self, frame):
         """Draw the configurable target center on the raw camera stream."""
@@ -124,7 +86,11 @@ class RingPipeline:
         started = time.perf_counter()
         self._update_raw_overlay(frame)
         canvas, detection, _ = detector.process(frame)
-        self._send_task2_ring_center(detection, frame.shape, captured_at_ns)
+        targets = [
+            (index, *target_offset(center, frame.shape))
+            for index, center in enumerate(detection["centers"], 1)
+        ]
+        self.serial_output.publish(targets, captured_at_ns=captured_at_ns)
         elapsed_ms = (time.perf_counter() - started) * 1000.0
         return canvas, {
             "detector": detection["detector"],
@@ -158,6 +124,9 @@ class RingPipeline:
     def yolo_jpeg(self):
         return self.yolo_view.get_jpeg() if self.yolo_view else None
 
+    def serial_result(self):
+        return self.serial_output.snapshot()
+
     def status(self):
         return {
             "state": runtime_config.STATE_RING,
@@ -165,7 +134,6 @@ class RingPipeline:
             "camera": self.camera.status(),
             "contour": self.contour_view.status() if self.contour_view else {},
             "yolo": self.yolo_view.status() if self.yolo_view else {},
-            "serial": self.last_serial,
         }
 
     def stop(self):
@@ -178,5 +146,3 @@ class RingPipeline:
         self.camera.stop()
         with self._raw_overlay_lock:
             self._raw_overlay_jpeg = None
-        self.last_serial = None
-        close_uart()

@@ -4,23 +4,20 @@ STATE_RING = 0x01
 STATE_QR = 0x02
 STATE_COLOR = 0x03
 STATE_COLOR_YOLO = 0x04
-# 手动规划状态：给定该状态时发送障碍坐标（mm），规划在 32 位端完成，没有摄像头 pipeline。
-STATE_MANUAL_PLAN = 0x05
-TASK_MANUAL_PLAN = STATE_MANUAL_PLAN  # 串口帧中的任务编号
-# 0x06 自动观察：编号保留，本阶段尚未实现。
+STATE_MANUAL_PLAN = 0x05           # 路径规划：锁定后持续发送障碍坐标，规划在 32 位端完成，没有摄像头 pipeline
 MANUAL_PLAN_MAX_OBSTACLES = 16
+MANUAL_PLAN_SEND_INTERVAL_S = 0.1  # 锁定期间每 100 ms 发送一次完整障碍列表（10 次/秒）
 DEFAULT_STATE = STATE_RING
 SCAN_STATE = STATE_QR              # 本地扫码显示模式使用的后台 pipeline
 DEBUG_DEFAULT_STATE = DEFAULT_STATE  # 本地调试模式进入时使用的识别状态
 LONG_PRESS_SECONDS = 1.0
 LONG_PRESS_MOVE_TOLERANCE_PX = 20
+SERIAL_RESULT_TIMEOUT_S = 3.0  # request mode: wait this long for the next processed frame
 
 # Ring algorithm and task-2 output. Coordinates are CURRENT-FRAME pixels.
 RING_DETECTOR_METHOD = "contour"  # "contour" | "hough"
 RING_TARGET_CENTER_RATIO = (0.5, 0.5)
 RING_CENTER_MARKER_RADIUS = 4  # display-only, pixels
-TASK2_NUMBER_ID = 1           # manual number ID: 1..3
-RING_INDEX = 0                # candidate list index, not a persistent target ID
 
 # Contour method: area is px^2; kernel sizes and coordinates are pixels.
 RING_CONTOUR_BLUR_KERNEL = (5, 5)
@@ -84,8 +81,7 @@ COLOR_YOLO_CLASS_NAMES = (
     "BLACK", "BLUE", "GREEN", "LIGHT BLUE", "RED", "YELLOW",
 )
 COLOR_YOLO_CLASS_TO_TASK1_ID = (1, 2, 3, 4, 5, 6)
-COLOR_YOLO_STABLE_FRAMES = 1
-COLOR_YOLO_STABLE_TOLERANCE = 50
+COLOR_TASK_IDS = (5, 6, 2, 3, 1, 4)  # same object IDs as COLOR_YOLO_CLASS_TO_TASK1_ID
 
 COLOR_NAMES = ("RED", "YELLOW", "BLUE", "GREEN", "BLACK", "LIGHT BLUE")
 COLOR_THRESHOLDS_LAB = (
@@ -102,11 +98,6 @@ COLOR_AREA_THRESHOLD = 1500
 MIN_COLOR_ASPECT = 0.80
 MIN_COLOR_FILL = 0.30
 
-STABILITY_WINDOW = 5
-STABILITY_TOLERANCE = 4
-STABILITY_EXIT_WINDOW = 5
-STABILITY_EXIT_TOLERANCE = 4
-STABILITY_EXIT_FRAMES = 2
 
 # Task-1 preserves its own pixel target, mm/px conversion and lock radius.
 TASK1_TARGET_CENTER = (154, 117)

@@ -19,6 +19,8 @@ from PySide6.QtWidgets import (
 
 import runtime_config
 from plan_page import PlanPage
+from serial_responder import CONTINUOUS, MANUAL, REQUEST
+from stm32_serial import SCAN_REQUEST_TASKS
 
 log = logging.getLogger("qt_window")
 
@@ -95,9 +97,10 @@ class QtVisionWindow(QMainWindow):
         (runtime_config.STATE_COLOR_YOLO, "颜色 YOLO", "Color YOLO"),
     )
 
-    def __init__(self, controller, parent: QWidget | None = None, mode: str = SCAN_MODE):
+    def __init__(self, controller, parent: QWidget | None = None, mode: str = SCAN_MODE, serial_worker=None):
         super().__init__(parent)
         self.controller = controller
+        self._serial_worker = serial_worker
         self._buttons: dict[int, QPushButton] = {}
         self._mode = mode
         self._press_origin: QPoint | None = None
@@ -117,6 +120,10 @@ class QtVisionWindow(QMainWindow):
         self._timer.start()
         QApplication.instance().installEventFilter(self)
         self._stack.setCurrentWidget(self._debug_page if mode == DEBUG_MODE else self._scan_page)
+        if mode == SCAN_MODE:
+            self._apply_serial_mode(REQUEST, SCAN_REQUEST_TASKS)
+        else:
+            self._apply_serial_mode(self._serial_mode_for_debug())
         self.refresh()
 
     def _build_ui(self):
@@ -143,11 +150,7 @@ class QtVisionWindow(QMainWindow):
         self._stack = QStackedWidget(self)
         self._scan_page = ScanPage(self._stack)
         self._debug_page = self._build_debug_page()
-        self._plan_page = PlanPage(
-            self.controller,
-            on_back=self._back_to_debug,
-            parent=self._stack,
-        )
+        self._plan_page = PlanPage(self.controller, on_back=self._back_to_debug, parent=self._stack)
         self._stack.addWidget(self._scan_page)
         self._stack.addWidget(self._debug_page)
         self._stack.addWidget(self._plan_page)
@@ -174,18 +177,22 @@ class QtVisionWindow(QMainWindow):
         # Ignore the pixmap's natural sizeHint: otherwise QLabel's pixmap can
         # feed back into the parent layout and grow the fullscreen window.
         self.screen.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
-
-        body = QHBoxLayout()
-        body.setSpacing(8)
-        body.addWidget(self.screen, 1)
+        middle = QHBoxLayout()
+        middle.setSpacing(8)
+        middle.addWidget(self.screen, 1)
         side = QVBoxLayout()
-        self._plan_button = QPushButton("路径规划")
-        self._plan_button.setFixedWidth(120)
+        self.serial_toggle = QPushButton("串口：连续发送", objectName="serialToggle")
+        self.serial_toggle.setCheckable(True)
+        self.serial_toggle.setFixedWidth(132)
+        self.serial_toggle.toggled.connect(self._on_serial_toggled)
+        side.addWidget(self.serial_toggle)
+        self._plan_button = QPushButton("路径规划", objectName="planButton")
+        self._plan_button.setFixedWidth(132)
         self._plan_button.clicked.connect(self._enter_plan_state)
         side.addWidget(self._plan_button)
         side.addStretch(1)
-        body.addLayout(side)
-        root.addLayout(body, 1)
+        middle.addLayout(side)
+        root.addLayout(middle, 1)
 
         self.status_label = QLabel("正在初始化…", objectName="status")
         self.status_label.setFixedHeight(20)
@@ -218,6 +225,7 @@ class QtVisionWindow(QMainWindow):
         self._mode = DEBUG_MODE
         self._stack.setCurrentWidget(self._debug_page)
         self.select_state(runtime_config.DEBUG_DEFAULT_STATE)
+        self._apply_serial_mode(self._serial_mode_for_debug())
 
     def enter_scan(self):
         """Restart the QR pipeline so a stale selection cannot skip recognition."""
@@ -225,6 +233,7 @@ class QtVisionWindow(QMainWindow):
         self._mode = SCAN_MODE
         self._stack.setCurrentWidget(self._scan_page)
         self.error_label.clear()
+        self._apply_serial_mode(REQUEST, SCAN_REQUEST_TASKS)
         self.repaint()
         try:
             self.controller.stop()
@@ -234,12 +243,40 @@ class QtVisionWindow(QMainWindow):
         self.refresh()
 
     def _enter_plan_state(self):
-        """Select the manual-plan state like a camera state; the controller sends the obstacles."""
+        """Path planning: select state 0x05 (stops the camera) and stream the locked obstacles."""
+        self._stack.setCurrentWidget(self._plan_page)
+        self._apply_serial_mode(MANUAL)
         self.select_state(runtime_config.STATE_MANUAL_PLAN)
 
     def _back_to_debug(self):
+        """Back to the debug page: default recognizer and the serial mode chosen by the toggle."""
         self._stack.setCurrentWidget(self._debug_page)
         self.select_state(runtime_config.DEBUG_DEFAULT_STATE)
+        self._apply_serial_mode(self._serial_mode_for_debug())
+
+    def _serial_mode_for_debug(self):
+        return REQUEST if self.serial_toggle.isChecked() else CONTINUOUS
+
+    def _apply_serial_mode(self, mode, request_tasks=None):
+        if self._serial_worker is None:
+            return
+        if request_tasks is None:
+            self._serial_worker.set_mode(mode)
+        else:
+            self._serial_worker.set_mode(mode, request_tasks)
+
+    def _update_serial_toggle_text(self, checked):
+        self.serial_toggle.setText("串口：等待请求" if checked else "串口：连续发送")
+
+    def _on_serial_toggled(self, checked):
+        if self._suppress_click:
+            self.serial_toggle.blockSignals(True)
+            self.serial_toggle.setChecked(not checked)
+            self.serial_toggle.blockSignals(False)
+            return
+        self._update_serial_toggle_text(checked)
+        if self._mode == DEBUG_MODE:
+            self._apply_serial_mode(self._serial_mode_for_debug())
 
     def select_state(self, state: int):
         """Switch synchronously so only one pipeline owns hardware at a time."""
@@ -277,14 +314,13 @@ class QtVisionWindow(QMainWindow):
             return
 
         status = self.controller.status()
-        if status.get("state_code") == runtime_config.STATE_MANUAL_PLAN:
+        state = status.get("state_code", runtime_config.DEFAULT_STATE)
+        if state == runtime_config.STATE_MANUAL_PLAN:
             self._stack.setCurrentWidget(self._plan_page)
             self._plan_page.refresh(status)
             return
         if self._stack.currentWidget() is self._plan_page:
             self._stack.setCurrentWidget(self._debug_page)
-
-        state = status.get("state_code", runtime_config.DEFAULT_STATE)
         state_name = dict((value, label) for value, label, _ in self.STATES).get(state, "未知状态")
         self.title_label.setText(state_name)
         self.state_label.setText(f"状态：0x{state:02X}")
@@ -333,12 +369,11 @@ class QtVisionWindow(QMainWindow):
         view_error = ""
         for key in ("contour", "display", "yolo"):
             view_error = (pipeline_status.get(key) or {}).get("error") or view_error
-        status_text = (
+        self.status_label.setText(
             f"运行中 · 摄像头 {camera_status.get('output_resolution', '--')} · "
             f"重连 {camera_status.get('reconnects', 0)} 次"
         )
-        serial_status = pipeline_status.get("serial") or {}
-        serial_error = serial_status.get("error", "") if isinstance(serial_status, dict) else ""
+        serial_error = self._serial_worker.last_error if self._serial_worker is not None else ""
         error = camera_error or view_error or serial_error or status.get("error") or ""
         self.error_label.setText(f"提示：{error}" if error else "")
 
@@ -349,7 +384,7 @@ class QtVisionWindow(QMainWindow):
         pipeline = self.controller.get_pipeline()
         if pipeline is None:
             return
-        text = pipeline.result_json().get("scanner_text") or ""
+        text = pipeline.result_json().get("text") or ""
         if text:
             self._scan_page.set_text(text)
 
@@ -412,11 +447,12 @@ class QtVisionWindow(QMainWindow):
 
     def _on_long_press(self):
         self._long_fired = True
+        if self.controller.status().get("state_code") == runtime_config.STATE_MANUAL_PLAN:
+            return  # 路径规划状态不响应长按，避免误触丢失障碍设置
         if self._mode == SCAN_MODE:
             self.enter_debug()
-        elif self._mode == DEBUG_MODE and self.controller.status().get("state_code") != runtime_config.STATE_MANUAL_PLAN:
+        else:
             self.enter_scan()
-        # 路径规划状态不响应长按，避免误触丢失障碍设置。
 
     def closeEvent(self, event):
         self._timer.stop()

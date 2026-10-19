@@ -33,7 +33,7 @@ python3 -m venv .venv
 - `runtime_config.py`：四种状态、默认状态、分辨率、帧率、识别阈值；
 - `system_config.py`：摄像头固定路径、模型路径、HTTP 端口、串口路径和波特率。
 
-默认进入扫码显示模式，由 `runtime_config.SCAN_STATE` 指定后台 pipeline（当前为 `STATE_QR (0x02)`）。`0x02` 运行时同时启动摄像头和 USB 扫码模块（`hid_scanner.py`），白屏显示扫码模块内容。调试模式进入的识别状态由 `runtime_config.DEBUG_DEFAULT_STATE` 决定，当前与 `runtime_config.DEFAULT_STATE` 相同，即 `STATE_RING (0x01)`。长按时间由 `LONG_PRESS_SECONDS` 决定，当前为 1.5 秒。
+默认进入扫码显示模式，由 `runtime_config.SCAN_STATE` 指定后台 pipeline（当前为 `STATE_QR (0x02)`）。调试模式进入的识别状态由 `runtime_config.DEBUG_DEFAULT_STATE` 决定，当前与 `runtime_config.DEFAULT_STATE` 相同，即 `STATE_RING (0x01)`。长按时间由 `LONG_PRESS_SECONDS` 决定，当前为 1.5 秒。
 
 如需覆盖串口配置：
 
@@ -84,14 +84,14 @@ sudo systemctl disable cam-demo.service
 
 ## 6. 使用说明
 
-1. 开机后默认进入扫码显示模式（后台运行 `0x02`，同时唤醒摄像头和 USB 扫码模块），屏幕为全屏白底，扫码模块读到的内容居中显示；
+1. 开机后默认进入扫码显示模式（后台运行二维码识别 `0x02`），屏幕为全屏白底，识别到的内容居中显示；
 2. 在屏幕任意位置长按 1.5 秒进入调试模式，默认切换到圆环识别（`0x01`），底部按钮可切换其他功能；
 3. 调试模式中再次长按 1.5 秒返回扫码显示模式，旧扫码结果被清空并重新识别；
 4. 高亮按钮表示当前运行状态；
 5. 摄像头尚未读到首帧时显示等待提示（仅调试模式）；
 6. 摄像头断帧时，原有摄像头重连逻辑继续工作；
-7. USB-TTL 暂时拔出时，串口发送失败会关闭旧句柄，后续有效识别结果会自动重新打开配置的串口；
-8. 无有效识别目标时不会主动打开串口。
+7. USB-TTL 暂时拔出时，串口读写失败会关闭旧句柄，约 1 秒后自动重新打开配置的串口；
+8. 串口线程随程序启动即打开端口并等待 STM32 请求；无目标时回包的目标数量为 0。
 
 ## 7. 远程诊断
 
@@ -148,12 +148,14 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest discover -s tests -v
 真实设备还需验证触摸坐标、摄像头画面、USB-TTL 拔插恢复和 systemd 重启行为。
 
 
-## 10. 串口包延时字段
+## 10. STM32 串口协议
 
-识别发送包现在为 10 字节：
+完整协议见 `README.md` 第五节，摘要如下：
 
-```text
-AA 55 task_id item_id x_low x_high y_low y_high delay_low delay_high
-```
+- 请求包：`AA 55 task 55 AA`，5 字节，由 STM32 发送；默认模式（扫码显示）只响应 `0x02`，调试「等待请求」模式响应 `0x01`–`0x04`；
+- 视觉回包：`AA 55 task count [id x y]×count delay 55 AA`，不定长，`count` 决定长度；
+- 二维码回包：`AA 55 02 len content 55 AA`，不定长，`len` 决定长度，未识别到时内容为 `0`；
+- 路径规划障碍包（路径规划页确认锁定后，每 100 ms 一包）：`AA 55 05 count [x y]×count 55 AA`，`count` 为 0–16，x/y 为小端 int16，单位 mm，原点在地图右下角（`x' = x − 2400`，`y' = y`）；
+- 坐标为小端 int16 像素偏移，延时为小端 uint16 毫秒。
 
-最后两个字节是小端 `uint16` 毫秒值，表示对应图像从摄像头读取完成到串口开始写入前的耗时；超过 `65535 ms` 时饱和。STM32 接收端必须同步更新包解析。
+STM32 接收端需要按长度字段解析回包，并在未收到回包时允许重新发送请求。

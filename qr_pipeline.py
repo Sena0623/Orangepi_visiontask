@@ -7,10 +7,10 @@ import time
 import cv2
 import numpy as np
 
-import hid_scanner
 import runtime_config
 import system_config
 from camera import CameraSession
+from stm32_serial import SerialOutput
 from view import LatestFrameView
 
 log = logging.getLogger("qr_pipeline")
@@ -26,6 +26,7 @@ class QRResult:
         self.decode_ms = 0.0
         self.decode_fps = 0.0
         self._last_decode_time = 0.0
+        self.serial_output = SerialOutput()
 
     def update(self, found, text, points, decode_ms):
         with self.lock:
@@ -40,6 +41,7 @@ class QRResult:
                 if delta > 0:
                     self.decode_fps = 1.0 / delta
             self._last_decode_time = now
+        self.serial_output.publish(text=text)
 
     def snapshot(self):
         with self.lock:
@@ -136,12 +138,8 @@ class QRPipeline:
         self.result = QRResult()
         self.decoder = None
         self.display_view = None
-        self.scanner = None
-        self._scanner_baseline = 0
-        self._camera_error = ""
 
     def start(self):
-        self._start_scanner()
         try:
             self.camera.start()
             if not self.camera.wait_for_frame():
@@ -163,30 +161,9 @@ class QRPipeline:
             )
             self.decoder.start()
             self.display_view.start()
-        except Exception as exc:
-            log.exception("二维码摄像头不可用，扫码模块继续运行")
-            self._camera_error = str(exc)
-            self._stop_camera()
-
-    def _stop_camera(self):
-        if self.decoder:
-            self.decoder.stop()
-        if self.display_view:
-            self.display_view.stop()
-        self.decoder = None
-        self.display_view = None
-        self.camera.stop()
-
-    def _start_scanner(self):
-        self.scanner = hid_scanner.shared_reader()
-        self._scanner_baseline = self.scanner.scan_count if self.scanner else 0
-
-    def _scanner_text_value(self):
-        """Only scans read after this pipeline started count, so a restart clears old text."""
-        scanner = self.scanner
-        if scanner is None or scanner.scan_count <= self._scanner_baseline:
-            return ""
-        return scanner.last_scan
+        except Exception:
+            self.stop()
+            raise
 
     def _render_display(self, frame, _captured_at_ns):
         started = time.perf_counter()
@@ -231,6 +208,9 @@ class QRPipeline:
     def main_jpeg(self):
         return self.display_jpeg()
 
+    def serial_result(self):
+        return self.result.serial_output.snapshot()
+
     def result_json(self):
         result = self.result.snapshot()
         return {
@@ -241,18 +221,13 @@ class QRPipeline:
             "decode_fps": round(result["decode_fps"], 1),
             "device": system_config.QR_CAMERA_DEVICE,
             "resolved_device": os.path.realpath(system_config.QR_CAMERA_DEVICE),
-            "scanner_text": self._scanner_text_value(),
-            "scanner": self.scanner.status() if self.scanner else {},
         }
 
     def status(self):
-        camera_status = self.camera.status()
-        if self._camera_error and not camera_status.get("error"):
-            camera_status = {**camera_status, "error": self._camera_error}
         return {
             "state": runtime_config.STATE_QR,
             "name": self.state_name,
-            "camera": camera_status,
+            "camera": self.camera.status(),
             "display": self.display_view.status() if self.display_view else {},
             "decoder": self.decoder.status() if self.decoder else {},
             "result": self.result_json(),
@@ -263,7 +238,6 @@ class QRPipeline:
             self.decoder.stop()
         if self.display_view:
             self.display_view.stop()
-        self.scanner = None
         self.decoder = None
         self.display_view = None
         self.camera.stop()

@@ -254,12 +254,12 @@ class PlanPage(QWidget):
         except StateError as exc:
             self._message = str(exc)
         else:
-            self._message = f"已锁定，已发送 {len(self._current())} 个障碍"
+            self._message = f"已锁定，持续发送 {len(self._current())} 个障碍（10 次/秒）"
         self.refresh(self._controller.status())
 
     def _unlock(self):
         self._controller.unlock_manual_obstacles()
-        self._message = "已解锁，修改后需再次确认锁定才会发送"
+        self._message = "已解锁，停止发送；修改后需再次确认锁定"
         self.refresh(self._controller.status())
 
     def refresh(self, status: dict):
@@ -278,4 +278,4 @@ class PlanPage(QWidget):
         self._lock_button.setEnabled(not locked)
         self._unlock_button.setEnabled(locked)
         error = status.get("error") or ""
-        self._status.setText(f"发送失败：{error}" if error else self._message)
+        self._status.setText(f"错误：{error}" if error else self._message)

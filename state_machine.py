@@ -1,15 +1,13 @@
-"""单状态控制器。
+"""单状态控制器：任意时刻只启动一个 pipeline（ring/qr/color/color_yolo）。
 
-摄像头识别状态（ring/qr/color/color_yolo）各自启动一个 pipeline，任意时刻只运行一个。
-手动规划状态（0x05）没有摄像头和线程：进入该状态和编辑障碍都不发送；点击确认锁定时
-才把当前障碍发给 32 位端，锁定后不能再编辑，直到解锁。
+路径规划状态（0x05）没有摄像头和线程：障碍只保存在控制器中。确认锁定后，串口线程
+按固定周期持续发送当前障碍列表，解锁后停止；锁定本身不发送。
 """
 import logging
 import threading
 
 import route_grid
 import runtime_config
-import stm32_serial
 from qr_pipeline import QRPipeline
 from ring_pipeline import RingPipeline
 from color_pipeline import ColorPipeline
@@ -52,43 +50,6 @@ class StateController:
         except StateError:
             log.exception("默认状态启动失败")
 
-    def set_manual_obstacles(self, node_ids):
-        """保存手动规划的障碍格点。不发送；锁定后拒绝修改。"""
-        node_ids = tuple(node_ids)
-        if len(node_ids) > runtime_config.MANUAL_PLAN_MAX_OBSTACLES:
-            raise StateError("障碍数量超过上限 %d" % runtime_config.MANUAL_PLAN_MAX_OBSTACLES)
-        if len(set(node_ids)) != len(node_ids):
-            raise StateError("障碍格点不能重复")
-        unknown = [node_id for node_id in node_ids if node_id not in route_grid.node_ids()]
-        if unknown:
-            raise StateError("障碍格点不存在：%s" % ", ".join(unknown))
-        protected = sorted(set(node_ids) & route_grid.protected_node_ids())
-        if protected:
-            raise StateError("站点或接入格不能设置障碍：%s" % ", ".join(protected))
-        with self._lock:
-            if self._manual_locked:
-                raise StateError("已锁定，请先解锁")
-            self._manual_obstacles = node_ids
-
-    def get_manual_obstacles(self):
-        with self._lock:
-            return self._manual_obstacles
-
-    def lock_manual_obstacles(self):
-        """确认锁定：进入手动规划状态，锁定障碍，并把当前列表发送一次。
-
-        发送失败时抛出 StateError，锁定标志保持为 True，状态里记录错误原因。
-        """
-        with self._lock:
-            self._enter_manual_plan()
-            self._manual_locked = True
-            self._send_manual_obstacles()
-
-    def unlock_manual_obstacles(self):
-        """解锁只允许再次编辑，不发送。"""
-        with self._lock:
-            self._manual_locked = False
-
     def set_state(self, state):
         if state == runtime_config.STATE_MANUAL_PLAN:
             with self._lock:
@@ -116,20 +77,44 @@ class StateController:
             self._pipeline = pipeline
             log.info("当前状态切换为 0x%02X (%s)", state, pipeline.state_name)
 
+    def set_manual_obstacles(self, node_ids):
+        """保存路径规划的障碍格点。只保存，不发送；锁定后拒绝修改。"""
+        node_ids = tuple(node_ids)
+        if len(node_ids) > runtime_config.MANUAL_PLAN_MAX_OBSTACLES:
+            raise StateError("障碍数量超过上限 %d" % runtime_config.MANUAL_PLAN_MAX_OBSTACLES)
+        if len(set(node_ids)) != len(node_ids):
+            raise StateError("障碍格点不能重复")
+        unknown = [node_id for node_id in node_ids if node_id not in route_grid.node_ids()]
+        if unknown:
+            raise StateError("障碍格点不存在：%s" % ", ".join(unknown))
+        protected = sorted(set(node_ids) & route_grid.protected_node_ids())
+        if protected:
+            raise StateError("站点或接入格不能设置障碍：%s" % ", ".join(protected))
+        with self._lock:
+            if self._manual_locked:
+                raise StateError("已锁定，请先解锁")
+            self._manual_obstacles = node_ids
+
+    def get_manual_obstacles(self):
+        with self._lock:
+            return self._manual_obstacles
+
+    def lock_manual_obstacles(self):
+        """确认锁定：进入路径规划状态并锁定当前障碍。发送由串口线程持续完成。"""
+        with self._lock:
+            self._enter_manual_plan()
+            self._manual_locked = True
+
+    def unlock_manual_obstacles(self):
+        """解锁只允许再次编辑，串口线程随即停止发送。"""
+        with self._lock:
+            self._manual_locked = False
+
     def _enter_manual_plan(self):
-        """进入手动规划状态：停止摄像头识别，不发送。"""
+        """进入路径规划状态：停止摄像头识别，不创建 pipeline。"""
         self._stop_active()
         self._state = runtime_config.STATE_MANUAL_PLAN
         self._error = ""
-
-    def _send_manual_obstacles(self):
-        try:
-            stm32_serial.send_manual_plan(route_grid.wire_obstacles(self._manual_obstacles))
-        except Exception as exc:
-            self._error = str(exc)
-            log.exception("发送手动规划障碍失败")
-            raise StateError(self._error) from exc
-        log.info("手动规划已锁定，发送 %d 个障碍", len(self._manual_obstacles))
 
     def _create_pipeline(self, state):
         if state == runtime_config.STATE_RING:

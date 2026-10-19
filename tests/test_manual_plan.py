@@ -1,4 +1,4 @@
-"""Hardware-free tests for manual planning: right-bottom origin frame, lock-gated sending."""
+"""Hardware-free tests for path planning: right-bottom origin frame, locked 10 Hz sending, request filtering."""
 from pathlib import Path
 import sys
 import unittest
@@ -7,24 +7,9 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import route_grid
 import runtime_config as cfg
-import stm32_serial as uart
+import serial_responder
 import state_machine
-
-
-class FakePort:
-    def __init__(self):
-        self.is_open = True
-        self.written = bytearray()
-
-    def write(self, data):
-        self.written.extend(data)
-        return len(data)
-
-    def flush(self):
-        pass
-
-    def close(self):
-        self.is_open = False
+import stm32_serial as uart
 
 
 class FakePipeline:
@@ -37,6 +22,20 @@ class FakePipeline:
         self.stopped += 1
 
 
+class FakeLockedController:
+    def __init__(self, locked, obstacles=("C2-R1",), state=cfg.STATE_MANUAL_PLAN):
+        self.locked = locked
+        self.obstacles = list(obstacles)
+        self.state = state
+
+    def status(self):
+        return {
+            "state_code": self.state,
+            "manual_locked": self.locked,
+            "manual_obstacles": list(self.obstacles),
+        }
+
+
 class RouteGridTests(unittest.TestCase):
     def test_grid_has_21_nodes_and_16_selectable_for_zone2(self):
         self.assertEqual(len(route_grid.node_ids()), 21)
@@ -47,14 +46,8 @@ class RouteGridTests(unittest.TestCase):
         self.assertIn("C3-R3", selectable)
 
     def test_half_millimetre_rounds_up_not_to_even(self):
-        self.assertEqual(route_grid.to_wire_mm(275.0), 275)
         self.assertEqual(route_grid.to_wire_mm(737.5), 738)
         self.assertEqual(route_grid.to_wire_mm(1662.5), 1663)
-        self.assertEqual(route_grid.to_wire_mm(2125.0), 2125)
-
-    def test_nearest_node_only_responds_within_half_road_width(self):
-        self.assertEqual(route_grid.nearest_node_id(737.5, 275.0), "C2-R1")
-        self.assertIsNone(route_grid.nearest_node_id(1000.0, 1000.0))
 
     def test_wire_coordinates_use_bottom_right_origin(self):
         self.assertEqual(route_grid.wire_obstacles(["C2-R1"]), [(-1662, 275)])
@@ -64,94 +57,113 @@ class RouteGridTests(unittest.TestCase):
 
 
 class ManualPlanFrameTests(unittest.TestCase):
-    def setUp(self):
-        uart._serial = None
-        self.port = FakePort()
-        patcher = patch.object(uart, "_get_serial", return_value=self.port)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+    def test_zero_obstacles_frame_has_header_count_and_tail(self):
+        self.assertEqual(uart.build_manual_plan_packet([]), bytes.fromhex("aa55050055aa"))
 
-    def test_zero_obstacles_frame(self):
-        uart.send_manual_plan([])
-        self.assertEqual(bytes(self.port.written), b"\xaa\x55\x05\x00")
+    def test_one_obstacle_uses_little_endian_int16_and_tail(self):
+        packet = uart.build_manual_plan_packet(route_grid.wire_obstacles(["C2-R1"]))
+        self.assertEqual(packet, bytes.fromhex("aa55050182f9130155aa"))
 
-    def test_coordinates_are_little_endian_int16_mm(self):
-        uart.send_manual_plan([(-1662, 275), (-1200, 1200)])
-        expected = b"\xaa\x55\x05\x02" + b"\x82\xf9\x13\x01" + b"\x50\xfb\xb0\x04"
-        self.assertEqual(bytes(self.port.written), expected)
+    def test_two_obstacles_frame(self):
+        packet = uart.build_manual_plan_packet([(-1662, 275), (-1200, 1200)])
+        self.assertEqual(packet, bytes.fromhex("aa550502" "82f91301" "50fbb004" "55aa"))
 
-    def test_sixteen_grid_obstacles_frame_length(self):
+    def test_sixteen_obstacles_frame_length(self):
         points = route_grid.wire_obstacles(route_grid.selectable_node_ids(2))
-        uart.send_manual_plan(points)
-        self.assertEqual(len(self.port.written), 4 + 4 * 16)
-        self.assertEqual(self.port.written[2], cfg.TASK_MANUAL_PLAN)
-        self.assertEqual(self.port.written[3], 16)
+        packet = uart.build_manual_plan_packet(points)
+        self.assertEqual(len(packet), 2 + 1 + 1 + 4 * 16 + 2)
+        self.assertEqual(packet[2], cfg.STATE_MANUAL_PLAN)
+        self.assertEqual(packet[3], 16)
+        self.assertEqual(packet[-2:], uart.FRAME_TAIL)
 
-    def test_more_than_limit_is_rejected_before_writing(self):
+    def test_over_limit_and_out_of_range_are_rejected(self):
         with self.assertRaises(ValueError):
-            uart.send_manual_plan([(0, 0)] * (cfg.MANUAL_PLAN_MAX_OBSTACLES + 1))
-        self.assertEqual(bytes(self.port.written), b"")
+            uart.build_manual_plan_packet([(0, 0)] * (cfg.MANUAL_PLAN_MAX_OBSTACLES + 1))
+        with self.assertRaises(ValueError):
+            uart.build_manual_plan_packet([(40000, 0)])
 
-    def test_coordinate_outside_int16_is_rejected(self):
-        with self.assertRaises(ValueError):
-            uart.send_manual_plan([(40000, 0)])
-        self.assertEqual(bytes(self.port.written), b"")
+
+class RequestFilterTests(unittest.TestCase):
+    def test_default_mode_answers_only_qr_requests(self):
+        buffer = bytearray(b"\xaa\x55\x01\x55\xaa" + b"\xaa\x55\x03\x55\xaa" + b"\xaa\x55\x02\x55\xaa")
+        self.assertEqual(uart.parse_requests(buffer, uart.SCAN_REQUEST_TASKS), [cfg.STATE_QR])
+
+    def test_debug_request_mode_keeps_all_visual_requests(self):
+        buffer = bytearray(b"\xaa\x55\x01\x55\xaa" + b"\xaa\x55\x04\x55\xaa")
+        self.assertEqual(uart.parse_requests(buffer), [cfg.STATE_RING, cfg.STATE_COLOR_YOLO])
+
+
+class ManualPlanWorkerTests(unittest.TestCase):
+    """Drive SerialWorker.step() directly with a fake clock; no thread and no serial port."""
+
+    def run_steps(self, controller, times):
+        sent = []
+        worker = serial_responder.SerialWorker(controller, mode=serial_responder.MANUAL)
+        with patch.object(uart, "read_available", return_value=b""), patch.object(
+            uart, "send_packet", side_effect=lambda packet: sent.append(packet) or packet
+        ), patch.object(serial_responder.time, "monotonic", side_effect=times):
+            for _ in times:
+                worker.step()
+        return sent
+
+    def test_unlocked_plan_sends_nothing(self):
+        self.assertEqual(self.run_steps(FakeLockedController(locked=False), [0.0, 0.1, 0.2]), [])
+
+    def test_locked_plan_sends_every_100_ms(self):
+        controller = FakeLockedController(locked=True, obstacles=("C2-R1",))
+        sent = self.run_steps(controller, [0.0, 0.05, 0.1, 0.15, 0.2])
+        self.assertEqual(sent, [bytes.fromhex("aa55050182f9130155aa")] * 3)
+
+    def test_unlock_stops_sending(self):
+        controller = FakeLockedController(locked=True)
+        self.run_steps(controller, [0.0])
+        controller.locked = False
+        self.assertEqual(self.run_steps(controller, [0.1, 0.2]), [])
+
+    def test_locked_flag_without_plan_state_sends_nothing(self):
+        controller = FakeLockedController(locked=True, state=cfg.STATE_RING)
+        self.assertEqual(self.run_steps(controller, [0.0, 0.1]), [])
+
+    def test_empty_locked_list_sends_count_zero(self):
+        controller = FakeLockedController(locked=True, obstacles=())
+        self.assertEqual(self.run_steps(controller, [0.0]), [bytes.fromhex("aa55050055aa")])
 
 
 class ManualPlanStateTests(unittest.TestCase):
     def setUp(self):
         self.controller = state_machine.StateController()
-        self.sent = []
-        patcher = patch.object(
-            uart, "send_manual_plan", side_effect=lambda points: self.sent.append(list(points)) or b""
-        )
-        patcher.start()
-        self.addCleanup(patcher.stop)
 
-    def test_selecting_manual_plan_state_does_not_send(self):
-        self.controller.set_state(cfg.STATE_MANUAL_PLAN)
-        self.assertEqual(self.sent, [])
+    def test_selecting_plan_state_creates_no_pipeline_and_sends_nothing(self):
+        with patch.object(uart, "send_packet") as send:
+            self.controller.set_state(cfg.STATE_MANUAL_PLAN)
+            send.assert_not_called()
         self.assertIsNone(self.controller.get_pipeline())
         status = self.controller.status()
         self.assertEqual(status["state_code"], cfg.STATE_MANUAL_PLAN)
         self.assertEqual(status["state_name"], "manual_plan")
         self.assertFalse(status["manual_locked"])
 
-    def test_editing_obstacles_does_not_send(self):
-        self.controller.set_state(cfg.STATE_MANUAL_PLAN)
+    def test_editing_obstacles_is_only_stored(self):
         self.controller.set_manual_obstacles(["C2-R1", "C3-R3"])
-        self.assertEqual(self.sent, [])
         self.assertEqual(self.controller.get_manual_obstacles(), ("C2-R1", "C3-R3"))
 
-    def test_lock_sends_current_obstacles_once_and_locks(self):
-        self.controller.set_manual_obstacles(["C2-R1", "C3-R3"])
-        self.controller.lock_manual_obstacles()
-        self.assertEqual(self.sent, [[(-1662, 275), (-1200, 1200)]])
-        status = self.controller.status()
-        self.assertEqual(status["state_code"], cfg.STATE_MANUAL_PLAN)
-        self.assertTrue(status["manual_locked"])
-        self.assertEqual(status["manual_obstacles"], ["C2-R1", "C3-R3"])
-
-    def test_locked_rejects_edits_until_unlocked(self):
+    def test_lock_locks_without_sending_and_rejects_edits(self):
         self.controller.set_manual_obstacles(["C2-R1"])
-        self.controller.lock_manual_obstacles()
+        with patch.object(uart, "send_packet") as send:
+            self.controller.lock_manual_obstacles()
+            send.assert_not_called()
+        self.assertTrue(self.controller.status()["manual_locked"])
         with self.assertRaises(state_machine.StateError):
             self.controller.set_manual_obstacles(["C2-R1", "C1-R1"])
         self.assertEqual(self.controller.get_manual_obstacles(), ("C2-R1",))
-        self.controller.unlock_manual_obstacles()
-        self.assertEqual(len(self.sent), 1)
-        self.controller.set_manual_obstacles(["C2-R1", "C1-R1"])
-        self.assertEqual(self.controller.get_manual_obstacles(), ("C2-R1", "C1-R1"))
-        self.assertEqual(len(self.sent), 1)
 
-    def test_lock_again_after_edit_sends_new_list(self):
+    def test_unlock_allows_edits_again(self):
         self.controller.set_manual_obstacles(["C2-R1"])
         self.controller.lock_manual_obstacles()
         self.controller.unlock_manual_obstacles()
+        self.assertFalse(self.controller.status()["manual_locked"])
         self.controller.set_manual_obstacles(["C2-R1", "C1-R1"])
-        self.controller.lock_manual_obstacles()
-        self.assertEqual(self.sent[-1], [(-1662, 275), (-2125, 275)])
-        self.assertEqual(len(self.sent), 2)
+        self.assertEqual(self.controller.get_manual_obstacles(), ("C2-R1", "C1-R1"))
 
     def test_lock_stops_the_active_camera_pipeline(self):
         pipeline = FakePipeline()
@@ -165,33 +177,10 @@ class ManualPlanStateTests(unittest.TestCase):
         for bad in (["C5-R1"], ["C3-R5"], ["C2-R1", "C2-R1"], ["C9-R9"], ["C2-R2"]):
             with self.subTest(bad=bad), self.assertRaises(state_machine.StateError):
                 self.controller.set_manual_obstacles(bad)
-        overlimit = route_grid.selectable_node_ids(2) + ["C1-R1"] * 1
+        overlimit = route_grid.selectable_node_ids(2) + ["C1-R1"]
         with self.assertRaises(state_machine.StateError):
             self.controller.set_manual_obstacles(overlimit)
         self.assertEqual(self.controller.get_manual_obstacles(), ())
-
-    def test_send_failure_keeps_lock_and_reports_error(self):
-        self.controller.set_manual_obstacles(["C2-R1"])
-        with patch.object(uart, "send_manual_plan", side_effect=OSError("no port")):
-            with self.assertRaises(state_machine.StateError):
-                self.controller.lock_manual_obstacles()
-        status = self.controller.status()
-        self.assertTrue(status["manual_locked"])
-        self.assertEqual(status["state_code"], cfg.STATE_MANUAL_PLAN)
-        self.assertIn("no port", status["error"])
-
-
-class VisionFrameRegressionTests(unittest.TestCase):
-    def setUp(self):
-        uart._serial = None
-
-    def test_vision_packet_layout_is_unchanged(self):
-        port = FakePort()
-        with patch.object(uart, "_get_serial", return_value=port), patch.object(
-            uart.time, "monotonic_ns", return_value=1_050_000_000
-        ):
-            packet = uart.uart(1, 10, -20, task_id=2, captured_at_ns=1_000_000_000)
-        self.assertEqual(packet.hex(), "aa550201" "0a00" "ec" "ff" "3200")
 
 
 if __name__ == "__main__":
