@@ -145,7 +145,6 @@ class QtVisionWindow(QMainWindow):
         self._debug_page = self._build_debug_page()
         self._plan_page = PlanPage(
             self.controller,
-            on_change=self._enter_plan_state,
             on_back=self._back_to_debug,
             parent=self._stack,
         )

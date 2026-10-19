@@ -1,7 +1,8 @@
 """单状态控制器。
 
 摄像头识别状态（ring/qr/color/color_yolo）各自启动一个 pipeline，任意时刻只运行一个。
-手动规划状态（0x05）没有摄像头和线程：给定该状态时直接调用串口发送函数，把当前障碍发给 32 位端。
+手动规划状态（0x05）没有摄像头和线程：进入该状态和编辑障碍都不发送；点击确认锁定时
+才把当前障碍发给 32 位端，锁定后不能再编辑，直到解锁。
 """
 import logging
 import threading
@@ -41,7 +42,8 @@ class StateController:
         self._state = runtime_config.DEFAULT_STATE
         self._pipeline = None
         self._error = ""
-        self._manual_obstacles: tuple[str, ...] = ()
+        self._manual_obstacles = ()
+        self._manual_locked = False
 
     def start(self, initial_state=None):
         state = runtime_config.DEFAULT_STATE if initial_state is None else initial_state
@@ -51,7 +53,7 @@ class StateController:
             log.exception("默认状态启动失败")
 
     def set_manual_obstacles(self, node_ids):
-        """保存手动规划的障碍格点。只保存，不发送；发送由 set_state(0x05) 完成。"""
+        """保存手动规划的障碍格点。不发送；锁定后拒绝修改。"""
         node_ids = tuple(node_ids)
         if len(node_ids) > runtime_config.MANUAL_PLAN_MAX_OBSTACLES:
             raise StateError("障碍数量超过上限 %d" % runtime_config.MANUAL_PLAN_MAX_OBSTACLES)
@@ -64,15 +66,33 @@ class StateController:
         if protected:
             raise StateError("站点或接入格不能设置障碍：%s" % ", ".join(protected))
         with self._lock:
+            if self._manual_locked:
+                raise StateError("已锁定，请先解锁")
             self._manual_obstacles = node_ids
 
     def get_manual_obstacles(self):
         with self._lock:
             return self._manual_obstacles
 
+    def lock_manual_obstacles(self):
+        """确认锁定：进入手动规划状态，锁定障碍，并把当前列表发送一次。
+
+        发送失败时抛出 StateError，锁定标志保持为 True，状态里记录错误原因。
+        """
+        with self._lock:
+            self._enter_manual_plan()
+            self._manual_locked = True
+            self._send_manual_obstacles()
+
+    def unlock_manual_obstacles(self):
+        """解锁只允许再次编辑，不发送。"""
+        with self._lock:
+            self._manual_locked = False
+
     def set_state(self, state):
         if state == runtime_config.STATE_MANUAL_PLAN:
-            self._enter_manual_plan()
+            with self._lock:
+                self._enter_manual_plan()
             return
         if state not in _PIPELINE_STATES:
             raise StateError("不支持的状态：0x%02X" % state)
@@ -97,19 +117,19 @@ class StateController:
             log.info("当前状态切换为 0x%02X (%s)", state, pipeline.state_name)
 
     def _enter_manual_plan(self):
-        """进入 0x05：停止摄像头识别，并把当前障碍发给 32 位端。每次给定该状态都会发送一次。"""
-        with self._lock:
-            self._stop_active()
-            self._state = runtime_config.STATE_MANUAL_PLAN
-            self._error = ""
-            obstacles = self._manual_obstacles
-            try:
-                stm32_serial.send_manual_plan(route_grid.wire_obstacles(obstacles))
-            except Exception as exc:
-                self._error = str(exc)
-                log.exception("发送手动规划障碍失败")
-                raise StateError(self._error) from exc
-            log.info("当前状态切换为 0x%02X (manual_plan)，已发送 %d 个障碍", runtime_config.STATE_MANUAL_PLAN, len(obstacles))
+        """进入手动规划状态：停止摄像头识别，不发送。"""
+        self._stop_active()
+        self._state = runtime_config.STATE_MANUAL_PLAN
+        self._error = ""
+
+    def _send_manual_obstacles(self):
+        try:
+            stm32_serial.send_manual_plan(route_grid.wire_obstacles(self._manual_obstacles))
+        except Exception as exc:
+            self._error = str(exc)
+            log.exception("发送手动规划障碍失败")
+            raise StateError(self._error) from exc
+        log.info("手动规划已锁定，发送 %d 个障碍", len(self._manual_obstacles))
 
     def _create_pipeline(self, state):
         if state == runtime_config.STATE_RING:
@@ -149,6 +169,7 @@ class StateController:
             state = self._state
             error = self._error
             obstacles = self._manual_obstacles
+            locked = self._manual_locked
         return {
             "state": "0x%02X" % state,
             "state_code": state,
@@ -157,6 +178,5 @@ class StateController:
             "error": error,
             "pipeline": pipeline.status() if pipeline else {},
             "manual_obstacles": list(obstacles),
+            "manual_locked": locked,
         }
-
-

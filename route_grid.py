@@ -1,6 +1,6 @@
 """比赛地图的 5×5 格点，与电脑端 route_sim 的几何保持一致。
 
-坐标单位 mm，原点左下，x 向右、y 向上。障碍发给 32 位端时取四舍五入后的整数 mm。
+坐标单位 mm。发送给 32 位端时原点在地图右下角：x' = x − 2400，y' = y，取整数 mm。
 本模块不做路径规划；堵路判断在 32 位端完成。
 """
 from __future__ import annotations
@@ -11,6 +11,8 @@ AXIS_MM = (275.0, 737.5, 1200.0, 1662.5, 2125.0)
 HOLE_IDS = frozenset({"C2-R2", "C4-R2", "C2-R4", "C4-R4"})
 ROAD_WIDTH_MM = 550.0
 MAP_SIZE_MM = 2400.0
+# 发送坐标的原点在地图右下角 (ORIGIN_X_MM, 0)，x、y 正方向不变。
+ORIGIN_X_MM = MAP_SIZE_MM
 
 MANUAL_PLAN_ZONE = 2
 START_ZONE_NODE_IDS = {1: "C5-R5", 2: "C5-R1"}
@@ -67,10 +69,12 @@ def to_wire_mm(value: float) -> int:
 
 
 def wire_obstacles(obstacle_ids: list[str] | tuple[str, ...]) -> list[tuple[int, int]]:
+    """以右下角为原点的发送坐标：x' = x − 2400，y' = y。"""
+
     points = []
     for node_id in obstacle_ids:
         x_mm, y_mm = node_xy(node_id)
-        points.append((to_wire_mm(x_mm), to_wire_mm(y_mm)))
+        points.append((to_wire_mm(x_mm - ORIGIN_X_MM), to_wire_mm(y_mm)))
     return points
 
 

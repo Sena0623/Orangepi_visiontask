@@ -1,4 +1,4 @@
-"""Hardware-free tests for manual planning: grid coordinates, 0x05 send frame, state-driven sending."""
+"""Hardware-free tests for manual planning: right-bottom origin frame, lock-gated sending."""
 from pathlib import Path
 import sys
 import unittest
@@ -56,8 +56,11 @@ class RouteGridTests(unittest.TestCase):
         self.assertEqual(route_grid.nearest_node_id(737.5, 275.0), "C2-R1")
         self.assertIsNone(route_grid.nearest_node_id(1000.0, 1000.0))
 
-    def test_wire_obstacles_are_integer_pairs(self):
-        self.assertEqual(route_grid.wire_obstacles(["C2-R1"]), [(738, 275)])
+    def test_wire_coordinates_use_bottom_right_origin(self):
+        self.assertEqual(route_grid.wire_obstacles(["C2-R1"]), [(-1662, 275)])
+        self.assertEqual(route_grid.wire_obstacles(["C3-R3"]), [(-1200, 1200)])
+        self.assertEqual(route_grid.wire_obstacles(["C4-R5"]), [(-737, 2125)])
+        self.assertEqual(route_grid.wire_obstacles(["C1-R1"]), [(-2125, 275)])
 
 
 class ManualPlanFrameTests(unittest.TestCase):
@@ -73,8 +76,8 @@ class ManualPlanFrameTests(unittest.TestCase):
         self.assertEqual(bytes(self.port.written), b"\xaa\x55\x05\x00")
 
     def test_coordinates_are_little_endian_int16_mm(self):
-        uart.send_manual_plan([(738, 275), (-1, 1663)])
-        expected = b"\xaa\x55\x05\x02" + b"\xe2\x02\x13\x01" + b"\xff\xff\x7f\x06"
+        uart.send_manual_plan([(-1662, 275), (-1200, 1200)])
+        expected = b"\xaa\x55\x05\x02" + b"\x82\xf9\x13\x01" + b"\x50\xfb\xb0\x04"
         self.assertEqual(bytes(self.port.written), expected)
 
     def test_sixteen_grid_obstacles_frame_length(self):
@@ -105,34 +108,58 @@ class ManualPlanStateTests(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def test_selecting_manual_plan_state_sends_obstacles_without_pipeline(self):
-        self.controller.set_manual_obstacles(["C2-R1", "C3-R3"])
+    def test_selecting_manual_plan_state_does_not_send(self):
         self.controller.set_state(cfg.STATE_MANUAL_PLAN)
-        self.assertEqual(self.sent, [[(738, 275), (1200, 1200)]])
+        self.assertEqual(self.sent, [])
         self.assertIsNone(self.controller.get_pipeline())
         status = self.controller.status()
         self.assertEqual(status["state_code"], cfg.STATE_MANUAL_PLAN)
         self.assertEqual(status["state_name"], "manual_plan")
-        self.assertFalse(status["active"])
+        self.assertFalse(status["manual_locked"])
+
+    def test_editing_obstacles_does_not_send(self):
+        self.controller.set_state(cfg.STATE_MANUAL_PLAN)
+        self.controller.set_manual_obstacles(["C2-R1", "C3-R3"])
+        self.assertEqual(self.sent, [])
+        self.assertEqual(self.controller.get_manual_obstacles(), ("C2-R1", "C3-R3"))
+
+    def test_lock_sends_current_obstacles_once_and_locks(self):
+        self.controller.set_manual_obstacles(["C2-R1", "C3-R3"])
+        self.controller.lock_manual_obstacles()
+        self.assertEqual(self.sent, [[(-1662, 275), (-1200, 1200)]])
+        status = self.controller.status()
+        self.assertEqual(status["state_code"], cfg.STATE_MANUAL_PLAN)
+        self.assertTrue(status["manual_locked"])
         self.assertEqual(status["manual_obstacles"], ["C2-R1", "C3-R3"])
 
-    def test_every_selection_of_the_state_sends_again(self):
-        self.controller.set_state(cfg.STATE_MANUAL_PLAN)
+    def test_locked_rejects_edits_until_unlocked(self):
         self.controller.set_manual_obstacles(["C2-R1"])
-        self.controller.set_state(cfg.STATE_MANUAL_PLAN)
-        self.assertEqual(self.sent, [[], [(738, 275)]])
+        self.controller.lock_manual_obstacles()
+        with self.assertRaises(state_machine.StateError):
+            self.controller.set_manual_obstacles(["C2-R1", "C1-R1"])
+        self.assertEqual(self.controller.get_manual_obstacles(), ("C2-R1",))
+        self.controller.unlock_manual_obstacles()
+        self.assertEqual(len(self.sent), 1)
+        self.controller.set_manual_obstacles(["C2-R1", "C1-R1"])
+        self.assertEqual(self.controller.get_manual_obstacles(), ("C2-R1", "C1-R1"))
+        self.assertEqual(len(self.sent), 1)
 
-    def test_manual_plan_stops_the_active_camera_pipeline(self):
+    def test_lock_again_after_edit_sends_new_list(self):
+        self.controller.set_manual_obstacles(["C2-R1"])
+        self.controller.lock_manual_obstacles()
+        self.controller.unlock_manual_obstacles()
+        self.controller.set_manual_obstacles(["C2-R1", "C1-R1"])
+        self.controller.lock_manual_obstacles()
+        self.assertEqual(self.sent[-1], [(-1662, 275), (-2125, 275)])
+        self.assertEqual(len(self.sent), 2)
+
+    def test_lock_stops_the_active_camera_pipeline(self):
         pipeline = FakePipeline()
         self.controller._pipeline = pipeline
         self.controller._state = cfg.STATE_RING
-        self.controller.set_state(cfg.STATE_MANUAL_PLAN)
+        self.controller.lock_manual_obstacles()
         self.assertEqual(pipeline.stopped, 1)
         self.assertIsNone(self.controller.get_pipeline())
-
-    def test_setting_obstacles_does_not_send(self):
-        self.controller.set_manual_obstacles(["C2-R1"])
-        self.assertEqual(self.sent, [])
 
     def test_protected_duplicate_unknown_and_overlimit_are_rejected(self):
         for bad in (["C5-R1"], ["C3-R5"], ["C2-R1", "C2-R1"], ["C9-R9"], ["C2-R2"]):
@@ -143,11 +170,13 @@ class ManualPlanStateTests(unittest.TestCase):
             self.controller.set_manual_obstacles(overlimit)
         self.assertEqual(self.controller.get_manual_obstacles(), ())
 
-    def test_send_failure_is_reported_in_status_and_raised(self):
+    def test_send_failure_keeps_lock_and_reports_error(self):
+        self.controller.set_manual_obstacles(["C2-R1"])
         with patch.object(uart, "send_manual_plan", side_effect=OSError("no port")):
             with self.assertRaises(state_machine.StateError):
-                self.controller.set_state(cfg.STATE_MANUAL_PLAN)
+                self.controller.lock_manual_obstacles()
         status = self.controller.status()
+        self.assertTrue(status["manual_locked"])
         self.assertEqual(status["state_code"], cfg.STATE_MANUAL_PLAN)
         self.assertIn("no port", status["error"])
 
