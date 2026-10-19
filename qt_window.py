@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 )
 
 import runtime_config
+from plan_page import PlanPage
 
 log = logging.getLogger("qt_window")
 
@@ -142,8 +143,15 @@ class QtVisionWindow(QMainWindow):
         self._stack = QStackedWidget(self)
         self._scan_page = ScanPage(self._stack)
         self._debug_page = self._build_debug_page()
+        self._plan_page = PlanPage(
+            self.controller,
+            on_change=self._enter_plan_state,
+            on_back=self._back_to_debug,
+            parent=self._stack,
+        )
         self._stack.addWidget(self._scan_page)
         self._stack.addWidget(self._debug_page)
+        self._stack.addWidget(self._plan_page)
         self.setCentralWidget(self._stack)
 
     def _build_debug_page(self) -> QWidget:
@@ -167,7 +175,18 @@ class QtVisionWindow(QMainWindow):
         # Ignore the pixmap's natural sizeHint: otherwise QLabel's pixmap can
         # feed back into the parent layout and grow the fullscreen window.
         self.screen.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
-        root.addWidget(self.screen, 1)
+
+        body = QHBoxLayout()
+        body.setSpacing(8)
+        body.addWidget(self.screen, 1)
+        side = QVBoxLayout()
+        self._plan_button = QPushButton("路径规划")
+        self._plan_button.setFixedWidth(120)
+        self._plan_button.clicked.connect(self._enter_plan_state)
+        side.addWidget(self._plan_button)
+        side.addStretch(1)
+        body.addLayout(side)
+        root.addLayout(body, 1)
 
         self.status_label = QLabel("正在初始化…", objectName="status")
         self.status_label.setFixedHeight(20)
@@ -215,6 +234,14 @@ class QtVisionWindow(QMainWindow):
             log.exception("进入扫码显示模式失败")
         self.refresh()
 
+    def _enter_plan_state(self):
+        """Select the manual-plan state like a camera state; the controller sends the obstacles."""
+        self.select_state(runtime_config.STATE_MANUAL_PLAN)
+
+    def _back_to_debug(self):
+        self._stack.setCurrentWidget(self._debug_page)
+        self.select_state(runtime_config.DEBUG_DEFAULT_STATE)
+
     def select_state(self, state: int):
         """Switch synchronously so only one pipeline owns hardware at a time."""
         self._clear_image("正在切换识别功能…")
@@ -251,6 +278,13 @@ class QtVisionWindow(QMainWindow):
             return
 
         status = self.controller.status()
+        if status.get("state_code") == runtime_config.STATE_MANUAL_PLAN:
+            self._stack.setCurrentWidget(self._plan_page)
+            self._plan_page.refresh(status)
+            return
+        if self._stack.currentWidget() is self._plan_page:
+            self._stack.setCurrentWidget(self._debug_page)
+
         state = status.get("state_code", runtime_config.DEFAULT_STATE)
         state_name = dict((value, label) for value, label, _ in self.STATES).get(state, "未知状态")
         self.title_label.setText(state_name)
@@ -381,8 +415,9 @@ class QtVisionWindow(QMainWindow):
         self._long_fired = True
         if self._mode == SCAN_MODE:
             self.enter_debug()
-        else:
+        elif self._mode == DEBUG_MODE and self.controller.status().get("state_code") != runtime_config.STATE_MANUAL_PLAN:
             self.enter_scan()
+        # 路径规划状态不响应长按，避免误触丢失障碍设置。
 
     def closeEvent(self, event):
         self._timer.stop()

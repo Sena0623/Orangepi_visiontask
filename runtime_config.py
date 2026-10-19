@@ -4,6 +4,11 @@ STATE_RING = 0x01
 STATE_QR = 0x02
 STATE_COLOR = 0x03
 STATE_COLOR_YOLO = 0x04
+# 手动规划状态：给定该状态时发送障碍坐标（mm），规划在 32 位端完成，没有摄像头 pipeline。
+STATE_MANUAL_PLAN = 0x05
+TASK_MANUAL_PLAN = STATE_MANUAL_PLAN  # 串口帧中的任务编号
+# 0x06 自动观察：编号保留，本阶段尚未实现。
+MANUAL_PLAN_MAX_OBSTACLES = 16
 DEFAULT_STATE = STATE_RING
 SCAN_STATE = STATE_QR              # 本地扫码显示模式使用的后台 pipeline
 DEBUG_DEFAULT_STATE = DEFAULT_STATE  # 本地调试模式进入时使用的识别状态
