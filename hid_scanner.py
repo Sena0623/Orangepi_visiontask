@@ -273,6 +273,33 @@ class ScannerReader(threading.Thread):
         }
 
 
+_shared_reader = None
+_shared_lock = threading.Lock()
+
+
+def start_shared_reader(grab=True):
+    """Process-wide reader: keeps the scanner keyboard grabbed for the whole run."""
+    global _shared_reader
+    with _shared_lock:
+        if _shared_reader is None:
+            _shared_reader = ScannerReader(grab=grab)
+            _shared_reader.start()
+        return _shared_reader
+
+
+def shared_reader():
+    with _shared_lock:
+        return _shared_reader
+
+
+def stop_shared_reader():
+    global _shared_reader
+    with _shared_lock:
+        reader, _shared_reader = _shared_reader, None
+    if reader is not None:
+        reader.stop()
+
+
 def _print_scan(text):
     print("SCAN %r" % text, flush=True)
 

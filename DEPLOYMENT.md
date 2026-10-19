@@ -33,7 +33,7 @@ python3 -m venv .venv
 - `runtime_config.py`：四种状态、默认状态、分辨率、帧率、识别阈值；
 - `system_config.py`：摄像头固定路径、模型路径、HTTP 端口、串口路径和波特率。
 
-默认进入扫码显示模式，由 `runtime_config.SCAN_STATE` 指定后台 pipeline（当前为 `STATE_QR (0x02)`）。调试模式进入的识别状态由 `runtime_config.DEBUG_DEFAULT_STATE` 决定，当前与 `runtime_config.DEFAULT_STATE` 相同，即 `STATE_RING (0x01)`。长按时间由 `LONG_PRESS_SECONDS` 决定，当前为 1.5 秒。
+默认进入扫码显示模式，由 `runtime_config.SCAN_STATE` 指定后台 pipeline（当前为 `STATE_QR (0x02)`）。`0x02` 运行时同时启动摄像头和 USB 扫码模块（`hid_scanner.py`），白屏显示扫码模块内容。调试模式进入的识别状态由 `runtime_config.DEBUG_DEFAULT_STATE` 决定，当前与 `runtime_config.DEFAULT_STATE` 相同，即 `STATE_RING (0x01)`。长按时间由 `LONG_PRESS_SECONDS` 决定，当前为 1.5 秒。
 
 如需覆盖串口配置：
 
@@ -84,7 +84,7 @@ sudo systemctl disable cam-demo.service
 
 ## 6. 使用说明
 
-1. 开机后默认进入扫码显示模式（后台运行二维码识别 `0x02`），屏幕为全屏白底，识别到的内容居中显示；
+1. 开机后默认进入扫码显示模式（后台运行 `0x02`，同时唤醒摄像头和 USB 扫码模块），屏幕为全屏白底，扫码模块读到的内容居中显示；
 2. 在屏幕任意位置长按 1.5 秒进入调试模式，默认切换到圆环识别（`0x01`），底部按钮可切换其他功能；
 3. 调试模式中再次长按 1.5 秒返回扫码显示模式，旧扫码结果被清空并重新识别；
 4. 高亮按钮表示当前运行状态；

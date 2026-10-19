@@ -336,10 +336,19 @@ class QtVisionWindow(QMainWindow):
         view_error = ""
         for key in ("contour", "display", "yolo"):
             view_error = (pipeline_status.get(key) or {}).get("error") or view_error
-        self.status_label.setText(
+        status_text = (
             f"运行中 · 摄像头 {camera_status.get('output_resolution', '--')} · "
             f"重连 {camera_status.get('reconnects', 0)} 次"
         )
+        if state == runtime_config.STATE_QR:
+            scanner = (pipeline_status.get("result") or {}).get("scanner") or {}
+            if scanner.get("grabbed"):
+                status_text += f" · 扫码模块 {scanner.get('device')} · 独占"
+            elif scanner.get("device"):
+                status_text += f" · 扫码模块 {scanner.get('device')}"
+            else:
+                status_text += " · 扫码模块未连接"
+        self.status_label.setText(status_text)
         serial_error = self._serial_worker.last_error if self._serial_worker is not None else ""
         error = camera_error or view_error or serial_error or status.get("error") or ""
         self.error_label.setText(f"提示：{error}" if error else "")
@@ -351,7 +360,7 @@ class QtVisionWindow(QMainWindow):
         pipeline = self.controller.get_pipeline()
         if pipeline is None:
             return
-        text = pipeline.result_json().get("text") or ""
+        text = pipeline.result_json().get("scanner_text") or ""
         if text:
             self._scan_page.set_text(text)
 

@@ -6,6 +6,7 @@ import sys
 import threading
 
 import cv2
+import hid_scanner
 import runtime_config
 import system_config
 from qt_app import create as create_qt_app
@@ -46,6 +47,7 @@ def main():
     cv2.setNumThreads(system_config.OPENCV_THREADS)
     log.info("启动状态：0x%02X（扫码显示）", runtime_config.SCAN_STATE)
 
+    hid_scanner.start_shared_reader(grab=True)
     controller.start(initial_state=runtime_config.SCAN_STATE)
     serial_worker.start()
     http_thread = threading.Thread(
@@ -65,6 +67,7 @@ def main():
     finally:
         serial_worker.stop()
         controller.stop()
+        hid_scanner.stop_shared_reader()
         close_uart()
 
 

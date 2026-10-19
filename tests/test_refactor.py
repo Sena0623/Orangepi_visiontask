@@ -28,6 +28,7 @@ import system_config
 import scale_calibrator as calibration
 import stm32_serial as uart
 import serial_responder
+import hid_scanner
 from view import LatestFrameView
 from image_output import encode_jpeg
 from state_machine import StateController, StateError
@@ -734,6 +735,125 @@ class CameraAndCalibrationTests(unittest.TestCase):
         self.assertEqual(a['mm_per_pixel'], 2 * b['mm_per_pixel'])
 
 
+class FakeSharedReader:
+    def __init__(self, device='/dev/input/event3'):
+        self.device = device
+        self.scan_count = 0
+        self.last_scan = ''
+        self.stopped = False
+
+    def scan(self, text):
+        self.scan_count += 1
+        self.last_scan = text
+
+    def stop(self):
+        self.stopped = True
+
+    def status(self):
+        return {'device': self.device, 'grabbed': True, 'last_scan': self.last_scan,
+                'scan_count': self.scan_count, 'error': ''}
+
+
+class QRScannerPipelineTests(unittest.TestCase):
+    def fake_camera(self):
+        return SimpleNamespace(stop=lambda: None, status=lambda: {})
+
+    def pipeline_with(self, reader):
+        pipeline = qr_pipeline.QRPipeline()
+        pipeline.camera = self.fake_camera()
+        with patch.object(qr_pipeline.hid_scanner, 'shared_reader', return_value=reader):
+            pipeline._start_scanner()
+        return pipeline
+
+    def test_scanner_text_is_kept_until_next_scan(self):
+        reader = FakeSharedReader()
+        pipeline = self.pipeline_with(reader)
+        self.assertEqual(pipeline.result_json()['scanner_text'], '')
+        reader.scan('452+321+254+312')
+        self.assertEqual(pipeline.result_json()['scanner_text'], '452+321+254+312')
+        reader.scan('NEXT')
+        self.assertEqual(pipeline.result_json()['scanner_text'], 'NEXT')
+
+    def test_scans_before_pipeline_start_are_not_shown(self):
+        reader = FakeSharedReader()
+        reader.scan('OLD-DEBUG-SCAN')
+        pipeline = self.pipeline_with(reader)
+        self.assertEqual(pipeline.result_json()['scanner_text'], '')
+        reader.scan('NEW')
+        self.assertEqual(pipeline.result_json()['scanner_text'], 'NEW')
+
+    def test_stopping_pipeline_keeps_shared_scanner_grabbed(self):
+        reader = FakeSharedReader()
+        pipeline = self.pipeline_with(reader)
+        pipeline.stop()
+        self.assertFalse(reader.stopped)
+        self.assertIsNone(pipeline.scanner)
+
+    def test_no_shared_reader_reports_empty_scanner(self):
+        pipeline = self.pipeline_with(None)
+        self.assertIsNone(pipeline.scanner)
+        self.assertEqual(pipeline.result_json()['scanner_text'], '')
+        self.assertEqual(pipeline.result_json()['scanner'], {})
+
+    def test_missing_camera_keeps_scanner_state_and_reports_error(self):
+        reader = FakeSharedReader()
+        pipeline = qr_pipeline.QRPipeline()
+        pipeline.camera = SimpleNamespace(
+            start=lambda: None,
+            wait_for_frame=lambda: False,
+            stop=lambda: None,
+            status=lambda: {'error': ''},
+        )
+        with patch.object(qr_pipeline.hid_scanner, 'shared_reader', return_value=reader):
+            pipeline.start()
+        self.assertIsNone(pipeline.display_view)
+        self.assertIsNone(pipeline.decoder)
+        self.assertIn('5秒', pipeline._camera_error)
+        self.assertEqual(pipeline.status()['camera']['error'], pipeline._camera_error)
+        reader.scan('452+321+254+312')
+        self.assertEqual(pipeline.result_json()['scanner']['device'], '/dev/input/event3')
+        self.assertEqual(pipeline.result_json()['scanner_text'], '452+321+254+312')
+        pipeline.stop()
+        self.assertFalse(reader.stopped)
+
+    def test_shared_reader_starts_once_and_stops_on_shutdown(self):
+        created = []
+
+        class FakeReader:
+            def __init__(self, on_scan=None, grab=True):
+                self.grab = grab
+                self.started = False
+                self.stopped = False
+                created.append(self)
+
+            def start(self):
+                self.started = True
+
+            def stop(self):
+                self.stopped = True
+
+        with patch.object(hid_scanner, 'ScannerReader', FakeReader):
+            first = hid_scanner.start_shared_reader(grab=True)
+            second = hid_scanner.start_shared_reader(grab=True)
+            self.assertIs(first, second)
+            self.assertEqual(len(created), 1)
+            self.assertTrue(first.started)
+            self.assertTrue(first.grab)
+            self.assertIs(hid_scanner.shared_reader(), first)
+            hid_scanner.stop_shared_reader()
+        self.assertTrue(created[0].stopped)
+        self.assertIsNone(hid_scanner.shared_reader())
+
+    def test_existing_camera_qr_fields_are_unchanged(self):
+        reader = FakeSharedReader()
+        pipeline = self.pipeline_with(reader)
+        reader.scan('452+321+254+312')
+        result = pipeline.result_json()
+        for key in ('found', 'decoded', 'text', 'decode_ms', 'decode_fps', 'device', 'resolved_device'):
+            self.assertIn(key, result)
+        self.assertEqual(result['text'], '')
+
+
 class QtWindowTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -887,15 +1007,24 @@ class ScanModeWindowTests(unittest.TestCase):
         window, controller = self.make_window()
         window.refresh()
         self.assertEqual(window._scan_page.text(), "")
-        controller.pipeline.result_json = lambda: {"text": "123456"}
+        controller.pipeline.result_json = lambda: {"text": "", "scanner_text": "123456"}
         window.refresh()
         self.assertEqual(window._scan_page.text(), "123456")
-        controller.pipeline.result_json = lambda: {"text": ""}
+        controller.pipeline.result_json = lambda: {"text": "", "scanner_text": ""}
         window.refresh()
         self.assertEqual(window._scan_page.text(), "123456")
-        controller.pipeline.result_json = lambda: {"text": "HELLO-世界"}
+        controller.pipeline.result_json = lambda: {"text": "", "scanner_text": "HELLO-世界"}
         window.refresh()
         self.assertEqual(window._scan_page.text(), "HELLO-世界")
+
+    def test_white_screen_shows_scanner_text_not_camera_qr_text(self):
+        window, controller = self.make_window()
+        controller.pipeline.result_json = lambda: {"text": "CAMERA-QR", "scanner_text": ""}
+        window.refresh()
+        self.assertEqual(window._scan_page.text(), "")
+        controller.pipeline.result_json = lambda: {"text": "CAMERA-QR", "scanner_text": "452+321+254+312"}
+        window.refresh()
+        self.assertEqual(window._scan_page.text(), "452+321+254+312")
 
     def test_overflowing_scan_text_is_truncated_inside_800_by_480_page(self):
         from PySide6.QtCore import QRect
@@ -927,7 +1056,7 @@ class ScanModeWindowTests(unittest.TestCase):
 
     def test_enter_debug_clears_scan_text_and_selects_default_state(self):
         window, controller = self.make_window()
-        controller.pipeline.result_json = lambda: {"text": "123456"}
+        controller.pipeline.result_json = lambda: {"text": "", "scanner_text": "123456"}
         window.refresh()
         window.enter_debug()
         self.assertIs(window._stack.currentWidget(), window._debug_page)

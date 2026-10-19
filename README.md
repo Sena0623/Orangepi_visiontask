@@ -192,6 +192,17 @@ AA 55 02 05 48 45 4C 4C 4F 55 AA
 
 任意位置长按 1.5 秒进入调试模式，恢复原有摄像头画面、四个状态按钮（`0x01` 圆环、`0x02` 二维码、`0x03` 颜色、`0x04` 颜色 YOLO），默认切换到 `runtime_config.DEBUG_DEFAULT_STATE`（当前为圆环 `0x01`）。调试模式中再次长按 1.5 秒返回扫码显示模式，旧扫码结果被清空并重新启动二维码识别。长按按钮时不会同时触发该按钮的普通点击。任意时刻只启动一个 pipeline。
 
+## 十、USB 扫码模块（HID 键盘）
+
+`0x02` 状态运行时同时启动摄像头和 USB 扫码模块。扫码模块通过 `hid_scanner.py` 独占读取 `/dev/input/eventN`（按 VID:PID `002c:261a` 自动查找，也可用 `HID_SCANNER_DEVICE` 指定）。
+
+- 白屏显示扫码模块最近一次读到的内容（保持到下一次读取）；摄像头二维码结果暂不在白屏显示，但解码线程、`/qr/*` 接口和串口 0x02 回包保持不变；
+- 二维码摄像头为可选：未接摄像头时扫码模块照常工作，摄像头错误显示在调试页状态栏；
+- 程序运行期间扫码模块始终独占（由 `main.py` 启动的共享读取器持有，与二维码 pipeline 无关），包括调试模式；扫码按键只留在本程序，其他程序收不到该键盘输入，关闭本程序后恢复；
+- `/health` 的 `pipeline.result.scanner_text` 为扫码内容，`pipeline.result.scanner` 为设备路径、独占状态和扫码次数；
+- 调试脚本：`python hid_scanner.py`（打印扫码内容）或 `python hid_scanner.py --raw`（打印原始按键，用于确认结束符和键盘布局）。
+
+
 ```bash
 cd /home/orangepi/work/cam_demo
 .venv/bin/python main.py
