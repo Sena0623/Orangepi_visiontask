@@ -18,7 +18,6 @@ from PySide6.QtWidgets import (
 )
 
 import runtime_config
-from serial_responder import CONTINUOUS, REQUEST
 
 log = logging.getLogger("qt_window")
 
@@ -95,10 +94,9 @@ class QtVisionWindow(QMainWindow):
         (runtime_config.STATE_COLOR_YOLO, "颜色 YOLO", "Color YOLO"),
     )
 
-    def __init__(self, controller, parent: QWidget | None = None, mode: str = SCAN_MODE, serial_worker=None):
+    def __init__(self, controller, parent: QWidget | None = None, mode: str = SCAN_MODE):
         super().__init__(parent)
         self.controller = controller
-        self._serial_worker = serial_worker
         self._buttons: dict[int, QPushButton] = {}
         self._mode = mode
         self._press_origin: QPoint | None = None
@@ -118,7 +116,6 @@ class QtVisionWindow(QMainWindow):
         self._timer.start()
         QApplication.instance().installEventFilter(self)
         self._stack.setCurrentWidget(self._debug_page if mode == DEBUG_MODE else self._scan_page)
-        self._apply_serial_mode(REQUEST if mode == SCAN_MODE else self._serial_mode_for_debug())
         self.refresh()
 
     def _build_ui(self):
@@ -170,18 +167,7 @@ class QtVisionWindow(QMainWindow):
         # Ignore the pixmap's natural sizeHint: otherwise QLabel's pixmap can
         # feed back into the parent layout and grow the fullscreen window.
         self.screen.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
-        middle = QHBoxLayout()
-        middle.setSpacing(8)
-        middle.addWidget(self.screen, 1)
-        side = QVBoxLayout()
-        self.serial_toggle = QPushButton("串口：连续发送", objectName="serialToggle")
-        self.serial_toggle.setCheckable(True)
-        self.serial_toggle.setFixedWidth(132)
-        self.serial_toggle.toggled.connect(self._on_serial_toggled)
-        side.addWidget(self.serial_toggle)
-        side.addStretch(1)
-        middle.addLayout(side)
-        root.addLayout(middle, 1)
+        root.addWidget(self.screen, 1)
 
         self.status_label = QLabel("正在初始化…", objectName="status")
         self.status_label.setFixedHeight(20)
@@ -214,7 +200,6 @@ class QtVisionWindow(QMainWindow):
         self._mode = DEBUG_MODE
         self._stack.setCurrentWidget(self._debug_page)
         self.select_state(runtime_config.DEBUG_DEFAULT_STATE)
-        self._apply_serial_mode(self._serial_mode_for_debug())
 
     def enter_scan(self):
         """Restart the QR pipeline so a stale selection cannot skip recognition."""
@@ -222,7 +207,6 @@ class QtVisionWindow(QMainWindow):
         self._mode = SCAN_MODE
         self._stack.setCurrentWidget(self._scan_page)
         self.error_label.clear()
-        self._apply_serial_mode(REQUEST)
         self.repaint()
         try:
             self.controller.stop()
@@ -230,26 +214,6 @@ class QtVisionWindow(QMainWindow):
         except Exception:
             log.exception("进入扫码显示模式失败")
         self.refresh()
-
-    def _serial_mode_for_debug(self):
-        return REQUEST if self.serial_toggle.isChecked() else CONTINUOUS
-
-    def _apply_serial_mode(self, mode):
-        if self._serial_worker is not None:
-            self._serial_worker.set_mode(mode)
-
-    def _update_serial_toggle_text(self, checked):
-        self.serial_toggle.setText("串口：等待请求" if checked else "串口：连续发送")
-
-    def _on_serial_toggled(self, checked):
-        if self._suppress_click:
-            self.serial_toggle.blockSignals(True)
-            self.serial_toggle.setChecked(not checked)
-            self.serial_toggle.blockSignals(False)
-            return
-        self._update_serial_toggle_text(checked)
-        if self._mode == DEBUG_MODE:
-            self._apply_serial_mode(self._serial_mode_for_debug())
 
     def select_state(self, state: int):
         """Switch synchronously so only one pipeline owns hardware at a time."""
@@ -340,16 +304,8 @@ class QtVisionWindow(QMainWindow):
             f"运行中 · 摄像头 {camera_status.get('output_resolution', '--')} · "
             f"重连 {camera_status.get('reconnects', 0)} 次"
         )
-        if state == runtime_config.STATE_QR:
-            scanner = (pipeline_status.get("result") or {}).get("scanner") or {}
-            if scanner.get("grabbed"):
-                status_text += f" · 扫码模块 {scanner.get('device')} · 独占"
-            elif scanner.get("device"):
-                status_text += f" · 扫码模块 {scanner.get('device')}"
-            else:
-                status_text += " · 扫码模块未连接"
-        self.status_label.setText(status_text)
-        serial_error = self._serial_worker.last_error if self._serial_worker is not None else ""
+        serial_status = pipeline_status.get("serial") or {}
+        serial_error = serial_status.get("error", "") if isinstance(serial_status, dict) else ""
         error = camera_error or view_error or serial_error or status.get("error") or ""
         self.error_label.setText(f"提示：{error}" if error else "")
 

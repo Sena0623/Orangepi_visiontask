@@ -4,7 +4,6 @@ import json
 from pathlib import Path
 import sys
 import tempfile
-import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -27,8 +26,6 @@ import runtime_config as cfg
 import system_config
 import scale_calibrator as calibration
 import stm32_serial as uart
-import serial_responder
-import hid_scanner
 from view import LatestFrameView
 from image_output import encode_jpeg
 from state_machine import StateController, StateError
@@ -87,40 +84,40 @@ class DetectorTests(unittest.TestCase):
 
 
 class PipelineTests(unittest.TestCase):
-    def test_every_ring_center_is_published_with_pixel_offsets(self):
+    def test_center_and_task2_pixels(self):
         pipeline = ring_pipeline.RingPipeline()
         for width, height in [(320, 240), (640, 480), (377, 251)]:
             self.assertEqual(pipeline.target_center((height, width, 3)), (width / 2, height / 2))
-        frame = np.zeros((240, 320, 3), np.uint8)
-        result = detector.process_contour(frame)[1]
-        result['centers'] = [[180, 100], [100, 50]]
-        with patch.object(detector, 'process', return_value=(frame, result, 1.0)):
-            pipeline._render_contour(frame, 123)
-        published = pipeline.serial_result()
-        self.assertEqual(published['targets'], [(1, 20, 20), (2, -60, 70)])
-        self.assertEqual(published['captured_at_ns'], 123)
+            with patch.object(ring_pipeline, 'uart', return_value=b'\x00' * 8 + b'\x25\x01') as send:
+                pipeline._send_task2_ring_center({'centers': [[width / 2 + 12, height / 2 - 7]]}, (height, width, 3), 123)
+                send.assert_called_once_with(cfg.TASK2_NUMBER_ID, 12, 7, task_id=2, captured_at_ns=123)
+                self.assertEqual(pipeline.status()['serial']['delay_ms'], 293)
 
-    def test_no_circle_publishes_empty_result_with_new_sequence(self):
+    def test_no_center_and_bad_index_do_not_send(self):
         pipeline = ring_pipeline.RingPipeline()
-        frame = np.zeros((240, 320, 3), np.uint8)
-        result = detector.process_contour(frame)[1]
-        with patch.object(detector, 'process', return_value=(frame, result, 1.0)):
-            pipeline._render_contour(frame, 123)
-        self.assertEqual(pipeline.serial_result()['targets'], [])
-        self.assertEqual(pipeline.serial_result()['seq'], 1)
+        pipeline.last_serial = {'delay_ms': 100}
+        with patch.object(ring_pipeline, 'uart', return_value=b'\x00' * 10) as send:
+            pipeline._send_task2_ring_center({'centers': []}, (240, 320, 3), 123)
+            self.assertIsNone(pipeline.status()['serial'])
+            for index in [-1, 3]:
+                with patch.object(cfg, 'RING_INDEX', index):
+                    pipeline._send_task2_ring_center({'centers': [[10, 20]]}, (240, 320, 3), 123)
+            send.assert_not_called()
 
     def test_single_algorithm_call_per_ring_frame_not_yolo(self):
         pipeline = ring_pipeline.RingPipeline()
         frame = np.zeros((240, 320, 3), np.uint8)
         result = detector.process_contour(frame)[1]
-        with patch.object(detector, 'process', return_value=(frame, result, 1.0)) as process:
+        result['centers'] = [[180, 100]]
+        with patch.object(detector, 'process', return_value=(frame, result, 1.0)) as process, patch.object(ring_pipeline, 'uart', return_value=b'\x00' * 10) as send:
             _, extra, _ = pipeline._render_contour(frame, 123)
             process.assert_called_once_with(frame)
             self.assertIs(extra['detection'], result)
+            send.assert_called_once_with(cfg.TASK2_NUMBER_ID, 20, 20, task_id=2, captured_at_ns=123)
             pipeline.yolo_model = SimpleNamespace(process=lambda f: (f, [], 0.0))
             pipeline._render_yolo(frame, 123)
             self.assertEqual(process.call_count, 1)
-        self.assertEqual(pipeline.serial_result()['seq'], 1)
+            self.assertEqual(send.call_count, 1)
 
     def test_marker_uses_same_center_at_new_size(self):
         pipeline = ring_pipeline.RingPipeline()
@@ -131,58 +128,83 @@ class PipelineTests(unittest.TestCase):
         decoded = cv2.imdecode(np.frombuffer(pipeline.raw_jpeg(), np.uint8), cv2.IMREAD_COLOR)
         self.assertEqual(decoded.shape, frame.shape)
 
-    def test_color_publishes_every_candidate_with_task_ids(self):
-        pipeline = color_pipeline.ColorPipeline()
-        frame = np.zeros((240, 320, 3), np.uint8)
-        cv2.rectangle(frame, (30, 30), (79, 79), (255, 255, 255), -1)
-        cv2.rectangle(frame, (200, 150), (249, 189), (255, 255, 255), -1)
-        pipeline.lab_bounds = ((200, 255, 120, 136, 120, 136),) + ((0, 0, 0, 0, 0, 0),) * 5
-        pipeline._render(frame, 123)
-        targets = pipeline.serial_result()['targets']
-        self.assertEqual(len(targets), 2)
-        self.assertEqual({item_id for item_id, _, _ in targets}, {cfg.COLOR_TASK_IDS[0]})
-        self.assertEqual([item['color'] for item in pipeline.status()['objects']], ['RED', 'RED'])
 
-    def test_qr_serial_result_tracks_every_decode(self):
-        pipeline = qr_pipeline.QRPipeline()
-        pipeline.result.update(True, '123456', [(0, 0), (1, 0), (1, 1), (0, 1)], 1.0)
-        self.assertEqual(pipeline.serial_result()['text'], '123456')
-        pipeline.result.update(False, '', None, 1.0)
-        self.assertEqual(pipeline.serial_result()['text'], '')
-        self.assertEqual(pipeline.serial_result()['seq'], 2)
+    def test_color_stability_and_loss(self):
+        tracker = color_pipeline.ColorTracker()
+        item = {'center': (50, 50), 'pixels': 2000}
+        for index in range(cfg.STABILITY_WINDOW):
+            result = tracker.choose(0, [item])
+            self.assertEqual(result['stable'], index == cfg.STABILITY_WINDOW - 1)
+        self.assertIsNone(tracker.choose(0, []))
+        self.assertFalse(tracker.choose(0, [item])['stable'])
 
 
 class ColorYoloPipelineTests(unittest.TestCase):
     def setUp(self):
         self.pipeline = color_yolo_pipeline.ColorYoloPipeline()
 
-    def test_class_mapping_for_all_six_labels(self):
+    def test_class_mapping_and_pixel_offsets_for_all_six_labels(self):
         self.assertEqual(cfg.COLOR_YOLO_CLASS_NAMES,
                          ("BLACK", "BLUE", "GREEN", "LIGHT BLUE", "RED", "YELLOW"))
-        self.assertEqual(cfg.COLOR_YOLO_CLASS_TO_TASK1_ID, (1, 2, 3, 4, 5, 6))
+        frame_shape = (240, 320, 3)
+        for class_id, item_id in enumerate(cfg.COLOR_YOLO_CLASS_TO_TASK1_ID):
+            selected = {
+                "class_id": class_id,
+                "color": cfg.COLOR_YOLO_CLASS_NAMES[class_id],
+                "center": [180, 100],
+                "confidence": 0.91,
+            }
+            with self.subTest(color=selected["color"]), patch.object(color_yolo_pipeline, "uart", return_value=b'\x00' * 8 + b'\x25\x01') as send:
+                self.pipeline._send_task1(selected, frame_shape, 123)
+                send.assert_called_once_with(item_id, 20, 20, task_id=1, captured_at_ns=123)
+                self.assertEqual(self.pipeline.last_result["serial"],
+                                 {"task_id": 1, "item_id": item_id, "x": 20, "y": 20, "delay_ms": 293})
 
-    def test_render_publishes_every_detection_with_pixel_offsets(self):
-        frame = np.zeros((240, 320, 3), np.uint8)
+    def test_select_nearest_then_require_stable_class_and_center(self):
         detections = [
-            (150.0, 110.0, 170.0, 130.0, 0.9, 4),
-            (5.0, 5.0, 25.0, 25.0, 0.99, 0),
+            (5, 5, 25, 25, 0.99, 0),  # far from image center
+            (150, 110, 170, 130, 0.75, 3),  # centered, should win
         ]
-        self.pipeline.model = SimpleNamespace(infer=lambda image: detections, upscale=2)
-        canvas, extra, _ = self.pipeline._render(frame, 123)
-        self.assertEqual(self.pipeline.serial_result()['targets'], [(5, 0, 0), (1, -145, 105)])
-        self.assertEqual(self.pipeline.serial_result()['captured_at_ns'], 123)
-        self.assertEqual(len(extra["detections"]), 2)
+        for _ in range(cfg.COLOR_YOLO_STABLE_FRAMES - 1):
+            self.assertIsNone(self.pipeline._stable_selection(detections, (240, 320, 3)))
+        selected = self.pipeline._stable_selection(detections, (240, 320, 3))
+        self.assertEqual(selected["class_id"], 3)
+        self.assertEqual(selected["color"], "LIGHT BLUE")
+        self.assertEqual(selected["center"], [160.0, 120.0])
+        self.assertIsNone(self.pipeline._stable_selection([], (240, 320, 3)))
+        self.assertEqual(self.pipeline._history, [])
+
+    def test_render_records_json_detections_and_sends_only_when_stable(self):
+        frame = np.zeros((240, 320, 3), np.uint8)
+        detection = (150.0, 110.0, 170.0, 130.0, 0.9, 4)
+        self.pipeline.model = SimpleNamespace(
+            infer=lambda image: [detection],
+            upscale=2,
+            class_names=cfg.COLOR_YOLO_CLASS_NAMES,
+        )
+        with patch.object(color_yolo_pipeline, "uart", return_value=b'\x00' * 10) as send:
+            for index in range(cfg.COLOR_YOLO_STABLE_FRAMES):
+                canvas, extra, elapsed = self.pipeline._render(frame, 123 + index)
+                if index < cfg.COLOR_YOLO_STABLE_FRAMES - 1:
+                    send.assert_not_called()
+            self.assertEqual(extra["selected"]["color"], "RED")
+            self.assertEqual(extra["serial"]["item_id"], 5)
+            send.assert_called_once_with(5, 0, 0, task_id=1, captured_at_ns=123 + cfg.COLOR_YOLO_STABLE_FRAMES - 1)
+        self.assertEqual(len(extra["detections"]), 1)
         self.assertEqual(extra["detections"][0]["class_id"], 4)
         self.assertEqual(canvas.shape, (frame.shape[0] * 2, frame.shape[1] * 2, 3))
         json.dumps(extra)
 
-    def test_empty_frame_publishes_zero_targets_and_status_contract(self):
+    def test_empty_result_does_not_send_and_status_contract(self):
         frame = np.zeros((240, 320, 3), np.uint8)
         self.pipeline.model = SimpleNamespace(infer=lambda image: [], upscale=2)
-        canvas, result, _ = self.pipeline._render(frame, 123)
+        with patch.object(color_yolo_pipeline, "uart", return_value=b'\x00' * 10) as send:
+            canvas, result, _ = self.pipeline._render(frame, 123)
+            send.assert_not_called()
         self.assertEqual(result["detections"], [])
-        self.assertEqual(self.pipeline.serial_result()["targets"], [])
         self.assertTrue(np.any(canvas[:50, :160] != 0))
+        self.assertIsNone(result["selected"])
+        self.assertIsNone(result["serial"])
         self.assertEqual(self.pipeline.status()["state"], cfg.STATE_COLOR_YOLO)
 
     def test_new_routes_and_state_are_isolated(self):
@@ -197,7 +219,7 @@ class ColorYoloPipelineTests(unittest.TestCase):
                 state_name='color_yolo', start=lambda: None, stop=lambda: None,
                 status=lambda: {'state': 4, 'name': 'color_yolo'},
                 main_jpeg=lambda: encode_jpeg(np.zeros((30, 40, 3), np.uint8), 80),
-                result_json=lambda: {'detections': []})):
+                result_json=lambda: {'detections': [], 'selected': None, 'serial': None})):
             controller.set_state(cfg.STATE_COLOR_YOLO)
         self.assertTrue(client.get('/health').json['active'])
         self.assertEqual(client.get('/').status_code, 200)
@@ -206,7 +228,7 @@ class ColorYoloPipelineTests(unittest.TestCase):
         controller.stop()
 
     def test_six_class_onnx_contract_from_user_model(self):
-        model_candidates = [Path(system_config.COLOR_YOLO_MODEL_PATH), Path(r'D:/work/colormodels/colorbest128.onnx')]
+        model_candidates = [Path(system_config.COLOR_YOLO_MODEL_PATH), Path(r'D:\work\colormodels\colorbest128.onnx')]
         model_path = next((path for path in model_candidates if path.is_file()), None)
         if model_path is None:
             self.skipTest('six-color 128 ONNX is unavailable in this workspace')
@@ -220,250 +242,93 @@ class ColorYoloPipelineTests(unittest.TestCase):
             self.assertTrue(0 <= x1 < x2 <= 320 and 0 <= y1 < y2 <= 240)
 
 
-class FakePort:
-    def __init__(self, fail=None, incoming=b""):
-        self.is_open = True
-        self.fail = fail
-        self.packets = []
-        self.incoming = bytearray(incoming)
-
-    @property
-    def in_waiting(self):
-        return len(self.incoming)
-
-    def read(self, size):
-        data = bytes(self.incoming[:size])
-        del self.incoming[:size]
-        return data
-
-    def write(self, data):
-        if self.fail:
-            raise self.fail
-        self.packets.append(bytes(data))
-        return len(data)
-
-    def flush(self):
-        pass
-
-    def close(self):
-        self.is_open = False
-
-
-class FakeSerialPipeline:
-    """Publishes one new result per poll unless ``advance`` is False."""
-
-    def __init__(self, targets=(), text="", advance=True):
-        self.targets = list(targets)
-        self.text = text
-        self.advance = advance
-        self.output = uart.SerialOutput()
-
-    def serial_result(self):
-        if self.advance:
-            self.output.publish(self.targets, text=self.text, captured_at_ns=time.monotonic_ns())
-        return self.output.snapshot()
-
-
-class FakeSerialController:
-    def __init__(self, pipeline=None, state=cfg.STATE_RING, fail_set=False):
-        self.pipeline = pipeline
-        self.state = state
-        self.calls = []
-        self.fail_set = fail_set
-
-    def set_state(self, value):
-        self.calls.append(value)
-        if self.fail_set:
-            raise StateError("boom")
-        self.state = value
-
-    def get_pipeline(self):
-        return self.pipeline
-
-    def get_state(self):
-        return self.state
-
-
 class SerialTests(unittest.TestCase):
     def tearDown(self):
         uart.close_uart()
 
-    def test_targets_packet_layout_and_clamp(self):
-        with patch.object(uart.time, 'monotonic_ns', return_value=1_000_000_000):
-            packet = uart.build_targets_packet(1, [(1, 20, -20), (6, -40000, 40000)], 1_000_000_000)
-        self.assertEqual(packet, bytes.fromhex("aa550102011400ecff060080ff7f" + "0000" + "55aa"))
+    def port(self, fail=None):
+        port = SimpleNamespace(is_open=True, packets=[])
+        def write(data):
+            if fail:
+                raise fail
+            port.packets.append(data)
+            return len(data)
+        port.write = write
+        port.flush = lambda: None
+        port.close = lambda: setattr(port, 'is_open', False)
+        return port
 
-    def test_empty_targets_packet_has_zero_count_and_no_items(self):
-        with patch.object(uart.time, 'monotonic_ns', return_value=1_000_000_000):
-            packet = uart.build_targets_packet(3, [], 1_000_000_000)
-        self.assertEqual(packet, bytes.fromhex("aa550300" + "0000" + "55aa"))
-
-    def test_visual_packet_rejects_qr_and_bad_ids(self):
-        with self.assertRaises(ValueError):
-            uart.build_targets_packet(2, [], 1)
-        with self.assertRaises(ValueError):
-            uart.build_targets_packet(1, [(256, 0, 0)], 1)
+    def test_wire_protocol_tasks_and_clamp(self):
+        port = self.port()
+        with patch.object(uart.serial, 'Serial', return_value=port), patch.object(
+            uart.time, 'monotonic_ns', return_value=1_000_000_000
+        ):
+            self.assertEqual(uart.uart(3, -12, 34, task_id=2, captured_at_ns=1_000_000_000).hex(), 'aa550203f4ff22000000')
+            self.assertEqual(uart.uart(6, -40000, 40000, task_id=1, captured_at_ns=1_000_000_000).hex(), 'aa5501060080ff7f0000')
+            for args in [(7, 0, 0, 1), (4, 0, 0, 2), (1, 0, 0, 3)]:
+                with self.assertRaises(ValueError):
+                    uart.uart(*args, captured_at_ns=1)
 
     def test_delay_field_and_saturation(self):
-        with patch.object(uart.time, 'monotonic_ns', return_value=1_987_654_321):
-            packet = uart.build_targets_packet(1, [], 1_234_567_890)
-            self.assertEqual(int.from_bytes(packet[-4:-2], 'little'), 753)
-        with patch.object(uart.time, 'monotonic_ns', return_value=70_000_000_000):
-            packet = uart.build_targets_packet(1, [], 0)
-            self.assertEqual(int.from_bytes(packet[-4:-2], 'little'), 65535)
+        port = self.port()
+        with patch.object(uart.serial, 'Serial', return_value=port), patch.object(
+            uart.time, 'monotonic_ns', side_effect=[1_987_654_321, 70_000_000_000]
+        ):
+            packet = uart.uart(1, 0, 0, task_id=2, captured_at_ns=1_234_567_890)
+            self.assertEqual(int.from_bytes(packet[-2:], 'little'), 753)
+            packet = uart.uart(1, 0, 0, task_id=2, captured_at_ns=0)
+            self.assertEqual(int.from_bytes(packet[-2:], 'little'), 65535)
 
-    def test_count_is_capped_at_one_byte(self):
-        packet = uart.build_targets_packet(1, [(1, 0, 0)] * 300, 1_000_000_000)
-        self.assertEqual(packet[3], 255)
-        self.assertEqual(len(packet), 8 + 5 * 255)
-
-    def test_qr_packet_text_empty_and_long(self):
-        self.assertEqual(uart.build_qr_packet("HELLO"), bytes.fromhex("aa55020548454c4c4f55aa"))
-        self.assertEqual(uart.build_qr_packet(""), bytes.fromhex("aa5502013055aa"))
-        long_packet = uart.build_qr_packet("A" * 300)
-        self.assertEqual(long_packet[3], 255)
-        self.assertEqual(len(long_packet), 6 + 255)
-
-    def test_parse_complete_fragmented_and_resynchronised_requests(self):
-        buffer = bytearray(b"\x00\xAA\x55\x09\x55\xAA" + b"\xAA\x55\x01\x55\xAA" + b"\xAA\x55\x03")
-        self.assertEqual(uart.parse_requests(buffer), [1])
-        self.assertEqual(bytes(buffer), b"\xAA\x55\x03")
-        buffer.extend(b"\x55\xAA")
-        self.assertEqual(uart.parse_requests(buffer), [3])
-        self.assertEqual(buffer, bytearray())
-
-    def test_parse_byte_by_byte_and_keep_trailing_header_byte(self):
-        buffer = bytearray()
-        tasks = []
-        for byte in b"\xAA\x55\x04\x55\xAA":
-            buffer.append(byte)
-            tasks += uart.parse_requests(buffer)
-        self.assertEqual(tasks, [4])
-        buffer = bytearray(b"\x01\xAA")
-        self.assertEqual(uart.parse_requests(buffer), [])
-        self.assertEqual(bytes(buffer), b"\xAA")
-
-    def test_send_retries_once_after_port_failure(self):
-        bad = FakePort(fail=uart.serial.SerialException('USB unplugged'))
-        good = FakePort()
-        packet = uart.build_qr_packet('OK')
-        with patch.object(uart.serial, 'Serial', side_effect=[bad, good]):
-            self.assertEqual(uart.send_packet(packet), packet)
-        self.assertFalse(bad.is_open)
+    def test_retry_recomputes_delay_before_successful_write(self):
+        bad = self.port(uart.serial.SerialException('USB unplugged'))
+        good = self.port()
+        with patch.object(uart.serial, 'Serial', side_effect=[bad, good]), patch.object(
+            uart.time, 'monotonic_ns', side_effect=[1_005_000_000, 1_050_000_000]
+        ):
+            packet = uart.uart(1, 0, 0, task_id=2, captured_at_ns=1_000_000_000)
+        self.assertEqual(int.from_bytes(packet[-2:], 'little'), 50)
         self.assertEqual(good.packets, [packet])
 
-    def test_send_raises_when_port_missing_and_recovers_later(self):
+    def test_delay_includes_port_open_but_excludes_write_and_flush(self):
+        port = self.port()
+        clock = [1_000_000_000]
+
+        def open_port(**kwargs):
+            clock[0] += 50_000_000
+            return port
+
+        def write(data):
+            port.packets.append(data)
+            clock[0] += 2_000_000_000
+            return len(data)
+
+        def flush():
+            clock[0] += 3_000_000_000
+
+        port.write = write
+        port.flush = flush
+        with patch.object(uart.serial, 'Serial', side_effect=open_port), patch.object(
+            uart.time, 'monotonic_ns', side_effect=lambda: clock[0]
+        ):
+            packet = uart.uart(1, 10, -20, task_id=2, captured_at_ns=1_000_000_000)
+        self.assertEqual(packet.hex(), 'aa5502010a00ecff3200')
+        self.assertEqual(clock[0], 6_050_000_000)
+
+    def test_reconnect_and_future_send(self):
+        bad = self.port(uart.serial.SerialException('USB unplugged'))
+        good = self.port()
+        with patch.object(uart.serial, 'Serial', side_effect=[bad, good]) as open_port:
+            packet = uart.uart(1, 10, -20, task_id=2, captured_at_ns=1)
+            self.assertFalse(bad.is_open)
+            self.assertEqual(good.packets, [packet])
+            self.assertEqual(open_port.call_count, 2)
+        uart.close_uart()
         with patch.object(uart.serial, 'Serial', side_effect=uart.serial.SerialException('missing')):
             with self.assertRaises(uart.serial.SerialException):
-                uart.send_packet(b'x')
+                uart.uart(1, 0, 0, task_id=2, captured_at_ns=1)
         self.assertIsNone(uart._serial)
-        with patch.object(uart.serial, 'Serial', return_value=FakePort()):
-            self.assertEqual(uart.send_packet(b'ok'), b'ok')
-
-    def test_read_available_returns_only_waiting_bytes(self):
-        port = FakePort(incoming=b"\xAA\x55\x01\x55\xAA")
-        with patch.object(uart.serial, 'Serial', return_value=port):
-            self.assertEqual(uart.read_available(), b"\xAA\x55\x01\x55\xAA")
-            self.assertEqual(uart.read_available(), b"")
-
-
-class SerialWorkerTests(unittest.TestCase):
-    def setUp(self):
-        self.sent = []
-        self.incoming = bytearray()
-        for patcher in (
-            patch.object(uart, 'read_available', side_effect=self._read),
-            patch.object(uart, 'send_packet', side_effect=self._send),
-        ):
-            patcher.start()
-            self.addCleanup(patcher.stop)
-
-    def _read(self):
-        data = bytes(self.incoming)
-        self.incoming.clear()
-        return data
-
-    def _send(self, packet):
-        self.sent.append(packet)
-        return packet
-
-    def request(self, task):
-        self.incoming.extend(bytes((0xAA, 0x55, task, 0x55, 0xAA)))
-
-    def test_request_switches_task_and_replies_with_first_new_result(self):
-        controller = FakeSerialController(FakeSerialPipeline(targets=[(1, 20, 20)]))
-        worker = serial_responder.SerialWorker(controller)
-        self.request(cfg.STATE_RING)
-        worker.step()
-        self.assertEqual(controller.calls, [cfg.STATE_RING])
-        self.assertEqual(len(self.sent), 1)
-        self.assertEqual(self.sent[0][:9], bytes.fromhex("aa5501010114001400"))
-        self.assertEqual(len(self.sent[0]), 13)
-        self.assertEqual(self.sent[0][-2:], b"\x55\xaa")
-
-    def test_request_timeout_replies_with_zero_targets(self):
-        controller = FakeSerialController(FakeSerialPipeline(advance=False))
-        worker = serial_responder.SerialWorker(controller)
-        self.request(cfg.STATE_COLOR)
-        with patch.object(cfg, 'SERIAL_RESULT_TIMEOUT_S', 0.05):
-            worker.step()
-        self.assertEqual(len(self.sent), 1)
-        self.assertEqual(self.sent[0][:4], bytes.fromhex("aa550300"))
-        self.assertEqual(self.sent[0][-2:], b"\x55\xaa")
-        self.assertEqual(len(self.sent[0]), 8)
-
-    def test_state_error_replies_with_empty_result_and_reports_error(self):
-        controller = FakeSerialController(None, fail_set=True)
-        worker = serial_responder.SerialWorker(controller)
-        self.request(cfg.STATE_COLOR)
-        worker.step()
-        self.assertEqual(self.sent[0][:4], bytes.fromhex("aa550300"))
-        self.assertEqual(worker.last_error, "boom")
-
-    def test_qr_request_replies_with_text_or_zero(self):
-        worker = serial_responder.SerialWorker(FakeSerialController(FakeSerialPipeline(text="HELLO"), state=cfg.STATE_QR))
-        self.request(cfg.STATE_QR)
-        worker.step()
-        self.assertEqual(self.sent[-1], bytes.fromhex("aa55020548454c4c4f55aa"))
-        worker = serial_responder.SerialWorker(FakeSerialController(FakeSerialPipeline(text=""), state=cfg.STATE_QR))
-        self.request(cfg.STATE_QR)
-        worker.step()
-        self.assertEqual(self.sent[-1], bytes.fromhex("aa5502013055aa"))
-
-    def test_continuous_mode_streams_new_results_and_ignores_requests(self):
-        pipeline = FakeSerialPipeline(advance=False)
-        controller = FakeSerialController(pipeline, state=cfg.STATE_COLOR_YOLO)
-        worker = serial_responder.SerialWorker(controller, mode=serial_responder.CONTINUOUS)
-        self.request(cfg.STATE_RING)
-        worker.step()
-        self.assertEqual(self.sent, [])
-        pipeline.output.publish([(3, 0, 0)], captured_at_ns=time.monotonic_ns())
-        worker.step()
-        worker.step()
-        self.assertEqual(len(self.sent), 1)
-        self.assertEqual(self.sent[0][:4], bytes.fromhex("aa550401"))
-        self.assertEqual(controller.calls, [])
-        pipeline.output.publish([], captured_at_ns=time.monotonic_ns())
-        worker.step()
-        self.assertEqual(len(self.sent), 2)
-        self.assertEqual(self.sent[1][:4], bytes.fromhex("aa550400"))
-
-    def test_mode_change_discards_partial_request(self):
-        controller = FakeSerialController(FakeSerialPipeline(advance=False))
-        worker = serial_responder.SerialWorker(controller)
-        self.incoming.extend(b"\xAA\x55\x01")
-        worker.step()
-        worker.set_mode(serial_responder.CONTINUOUS)
-        worker.step()
-        worker.set_mode(serial_responder.REQUEST)
-        self.incoming.extend(b"\x55\xAA")
-        worker.step()
-        self.assertEqual(controller.calls, [])
-        self.assertEqual(self.sent, [])
-
-    def test_unknown_mode_is_rejected(self):
-        with self.assertRaises(ValueError):
-            serial_responder.SerialWorker(FakeSerialController(), mode="bogus")
+        with patch.object(uart.serial, 'Serial', return_value=self.port()):
+            self.assertEqual(len(uart.uart(1, 0, 0, task_id=2, captured_at_ns=1)), 10)
 
 
 class WebTests(unittest.TestCase):
@@ -1168,60 +1033,6 @@ class ScanModeWindowTests(unittest.TestCase):
         self.release(window, (200, 100))
         self.assertIs(window._stack.currentWidget(), window._scan_page)
         self.assertEqual(controller.calls, [])
-
-
-class FakeSerialWorker:
-    def __init__(self):
-        self.modes = []
-        self.last_error = ""
-
-    def set_mode(self, mode):
-        self.modes.append(mode)
-
-
-class SerialToggleWindowTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        from PySide6.QtWidgets import QApplication
-        cls.qt_app = QApplication.instance() or QApplication([])
-
-    def make_window(self, mode="scan"):
-        from qt_window import QtVisionWindow
-        worker = FakeSerialWorker()
-        window = QtVisionWindow(FakeStateController(cfg.STATE_QR), mode=mode, serial_worker=worker)
-        self.addCleanup(window.close)
-        window.resize(800, 480)
-        window.show()
-        return window, worker
-
-    def test_toggle_is_hidden_in_scan_and_off_in_debug_by_default(self):
-        window, worker = self.make_window()
-        self.assertEqual(worker.modes[-1], serial_responder.REQUEST)
-        self.assertFalse(window.serial_toggle.isVisible())
-        window.enter_debug()
-        self.assertFalse(window.serial_toggle.isChecked())
-        self.assertEqual(worker.modes[-1], serial_responder.CONTINUOUS)
-
-    def test_clicking_toggle_switches_between_request_and_continuous(self):
-        from PySide6.QtTest import QTest
-        window, worker = self.make_window()
-        window.enter_debug()
-        QTest.mouseClick(window.serial_toggle, Qt.MouseButton.LeftButton)
-        self.assertTrue(window.serial_toggle.isChecked())
-        self.assertEqual(worker.modes[-1], serial_responder.REQUEST)
-        QTest.mouseClick(window.serial_toggle, Qt.MouseButton.LeftButton)
-        self.assertEqual(worker.modes[-1], serial_responder.CONTINUOUS)
-
-    def test_scan_forces_request_and_debug_reapplies_toggle(self):
-        window, worker = self.make_window()
-        window.enter_debug()
-        window.serial_toggle.setChecked(True)
-        self.assertEqual(worker.modes[-1], serial_responder.REQUEST)
-        window.enter_scan()
-        self.assertEqual(worker.modes[-1], serial_responder.REQUEST)
-        window.serial_toggle.setChecked(False)
-        window.enter_debug()
-        self.assertEqual(worker.modes[-1], serial_responder.CONTINUOUS)
 
 
 class StateControllerStartTests(unittest.TestCase):

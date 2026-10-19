@@ -22,14 +22,13 @@ ring_pipeline.py
  ├→ LatestFrameView → detector.process(frame)
  │   ├→ 圆环拼图 / 检测状态
  │   ├→ 原始帧黄色中心标记
- │   └→ 全部圆心 → SerialOutput（串口线程读取）
+ │   └→ 选定圆心 → uart(..., task_id=2)
  └→ 独立YOLO线程 → 模型推理/数字画面（不重复检测圆环）
 
 qr_pipeline.py → 独立解码线程 + 显示线程
-color_pipeline.py → 颜色全部候选 → SerialOutput
-color_yolo_pipeline.py → 六色模型全部检测 → SerialOutput
-stm32_serial.py → 协议构包/解析、USB-TTL 收发和失败重连
-serial_responder.py → 串口线程：请求-回包 / 连续发送
+color_pipeline.py → 颜色候选/稳定判定（仅显示）
+color_yolo_pipeline.py → 六色模型/稳定判定 → task_id=1
+stm32_serial.py → 共享USB-TTL连接、10字节数据包和失败重连
 
 capture.py → 原始MJPEG抓拍/编码、会话、连拍、ZIP下载
            └→ web.capture（接收抓拍服务，不创建摄像头）
@@ -60,7 +59,7 @@ canvas, detection, elapsed_ms = detector.process_hough(frame)
 ```
 
 返回结构一致：`centers`、`circles`、`ellipses`、`candidate_count`、`roi`；保留旧单目标字段。
-没有目标时列表为空。无效方法直接报错，不自动切换其他算法。
+没有目标时列表为空，串口不发送。无效方法直接报错，不自动切换其他算法。
 网页仍访问 `/ring/contour_feed`，该格内容随选择改变；YOLO格不变。
 
 ## 四、分辨率和坐标
@@ -91,68 +90,44 @@ RING_TARGET_CENTER_RATIO = (0.5, 0.5)
 面积阈值单位为像素²，半径/核大小单位为像素；这些阈值不随分辨率暗中缩放，需要时明确调参。
 YOLO仍按固定ONNX模型尺寸letterbox，但检测框映射回原帧，不限制圆环输入。
 
-## 五、串口协议与工作模式
+## 五、串口和手动选择
 
-视觉结果全部上报，不做稳定性判定或中心目标筛选。串口有两种工作方式，由调试模式右侧的「串口」按钮切换；扫码显示模式固定使用请求-回包。
-
-### 请求包（STM32 → 香橙派，5 字节定长）
-
-```text
-AA 55 task 55 AA
+```python
+TASK2_NUMBER_ID = 1  # 1..3，手动给定数字，不通过YOLO匹配
+RING_INDEX = 0      # 候选列表索引，不是跨帧稳定对象编号
 ```
 
-- `task` 为状态码：`0x01` 圆环、`0x02` 二维码、`0x03` 颜色、`0x04` 颜色 YOLO；其他值忽略。
-- 香橙派收到请求后切换到对应任务，处理完该任务的第一帧新结果，回一包，然后等待下一个请求。
+任务二每个圆环处理帧发送一次；实际频率取决于`contour_fps`、算法耗时、USB写入耗时。
+`contour_fps`这个历史键供两种算法共用，同时保持原网页/状态接口兼容。
 
-### 视觉回包（任务 0x01 / 0x03 / 0x04，8 + 5N 字节）
-
-```text
-AA 55 task count [id x_low x_high y_low y_high] × count delay_low delay_high 55 AA
+```python
+uart(item_id, x, y, task_id=2, captured_at_ns=captured_at_ns)  # 圆环：像素偏移
+uart(item_id, x, y, task_id=1, captured_at_ns=captured_at_ns)  # 六色 YOLO：像素偏移
 ```
 
-- `count` 为目标数量（0–255），无目标时为 0，此时包长 8 字节。
-- `id` 为对象编号，1 字节；`x`、`y` 为小端 signed int16 像素偏移，原点为 `RING_TARGET_CENTER_RATIO` 对应的目标中心，X 向右为正、Y 向上为正。
-- `delay` 为小端 uint16 毫秒，表示该帧采集完成到构包的耗时，超过 65535 ms 时饱和。
-- 对象编号：颜色 YOLO 为 BLACK=1、BLUE=2、GREEN=3、LIGHT BLUE=4、RED=5、YELLOW=6；颜色识别使用相同编号（RED=5、YELLOW=6、BLUE=2、GREEN=3、BLACK=1、LIGHT BLUE=4）；圆环按候选序号 1..N 编号。
+协议现为 10 字节：`AA 55 task_id item_id x_low x_high y_low y_high delay_low delay_high`。
+坐标为小端 signed int16，末尾 `delay_ms` 为小端 uint16，表示对应帧从摄像头 `cap.read()` 成功完成到串口开始写入前的毫秒数，超过 65535 ms 时饱和。
+STM32 接收端必须同步按 10 字节解析；当前工程只包含香橙派发送端。
+两个当前发送路径均使用当前帧像素偏移，X向右为正、Y向上为正。
+`x_mm/y_mm`函数形参名为旧调用兼容保留，单位以任务约定为准。
 
-例如任务 `0x01` 有一个目标 id=1、x=20、y=-20，延时 50 ms：
+采集接口现在返回 `(frame_id, frame, captured_at_ns)`，处理回调接收 `(frame, captured_at_ns)`。
+时间戳在读帧后立即由 `time.monotonic_ns()` 取得，与帧一起在同一把锁下发布，不使用墙上时钟，也不从后续帧重新取时间。
+延时包含该帧在最新帧缓存中等待、预处理、检测/推理、目标选择、串口锁等待和打开端口的耗时；每次重试在写入前重新计算。
+不包含相机曝光/USB读取之前的耗时、串口写入及 `flush()`、发送后的 JPEG 编码或网络推流。
+六色 YOLO 稳定 5 帧后，记录的是触发发送的当前帧延时，不是从第 1 帧开始的整个稳定等待时长。
+`uart()` 仍返回成功写入尝试的完整 packet bytes；`/health` 的 `pipeline.serial.delay_ms` 和六色 YOLO 结果接口显示包尾采用的值，未发送时 `serial` 为 null。
+例如任务二 item_id=1、x=10、y=-20、delay_ms=50：`AA 55 02 01 0A 00 EC FF 32 00`。
 
-```text
-AA 55 01 01 01 14 00 EC FF 32 00 55 AA
-```
-
-### 二维码回包（任务 0x02，7 + L 字节）
-
-```text
-AA 55 02 len content 55 AA
-```
-
-- `content` 为解码文本的 UTF-8 字节，最长 255 字节；未识别到内容时发送 ASCII `0`，即 `len=1`。
-
-例如识别到 `HELLO`：
-
-```text
-AA 55 02 05 48 45 4C 4C 4F 55 AA
-```
-
-### 工作方式
-
-- 请求-回包：STM32 每发一个请求，香橙派回一包。调试模式下按钮显示「串口：等待请求」时使用，扫码显示模式始终使用。
-- 连续发送：调试模式下按钮显示「串口：连续发送」时使用。不等待请求，按界面当前选中的功能，每处理一帧发送一包全量结果，期间收到的字节被丢弃。
-
-进入扫码显示模式时强制为请求-回包；进入调试模式后按按钮当前状态执行，默认为连续发送。
-
-### 超时与失败
-
-- 请求后 `SERIAL_RESULT_TIMEOUT_S`（默认 3 秒）内未等到新结果，回空包（二维码回 `0`）。
-- 切换任务失败同样回空包，错误显示在调试界面的错误栏。
-- 串口读写失败时关闭旧句柄，约 1 秒后重新打开 `STM32_SERIAL_PORT`；失败日志限频，不阻塞界面。
-- `/health` 中各 pipeline 不再包含 `serial` 字段；串口错误只在本地调试界面显示。
+系统配置保留默认`/dev/ttyUSB0`、115200，以及`STM32_SERIAL_PORT` / `STM32_SERIAL_BAUD`环境变量覆盖。
+写入失败会丢弃旧句柄并立即重试一次，失败仍交给调用方；以后发送继续尝试打开，不阻塞等待USB出现。
+设备必须以配置路径重新出现；如果系统重新枚举成ttyUSB1，需要设置正确的路径，不会盲目选择另一台USB设备。
+在没有有效目标、未发生发送时不会后台打开串口。失败日志保持限频，不把失败伪装成成功。
 
 ## 六、配置职责与保留接口
 
 - `system_config.py`：设备路径、模型、服务端口、CPU、串口连接参数。
-- `runtime_config.py`：分辨率、频率、算法阈值、目标中心、颜色对象编号、串口等待超时、抓拍/校准参数。
+- `runtime_config.py`：分辨率、频率、算法阈值、目标中心、对象选择、颜色稳定判定、抓拍/校准参数。
 - 抓拍/校准原有命令行参数仍可覆盖各自runtime默认值。
 - `web/templates/`：主视觉、抓拍、校准页面；可直接改HTML，不必动算法。
 
@@ -168,7 +143,7 @@ AA 55 02 05 48 45 4C 4C 4F 55 AA
 ```
 
 自动测试使用模拟摄像头/串口和临时数据集，不写真实设备，不启动推流服务。
-覆盖两种算法多分辨率、统一输出、单次检测、中心/串口单位、全量串口结果、状态/路由、抓拍保存格式/连拍/会话/下载、去畸变和校准。
+覆盖两种算法多分辨率、统一输出、单次检测、中心/串口单位、任务一、状态/路由、抓拍保存格式/连拍/会话/下载、去畸变和校准。
 真实USB拔插与真实标定靶精度需单独联调，模拟通过不代表接收端已经收到数据。
 
 
@@ -176,15 +151,15 @@ AA 55 02 05 48 45 4C 4C 4F 55 AA
 
 新增状态 `0x04`，使用独立模型 `/home/orangepi/work/cam_demo/model/color_best128.onnx`。用户需要手动上传模型；原有 `model/best.onnx` 不变。模型输入为 `128×128`，输出形状为 `(1, 10, 336)`。模型标签映射为 `0 BLACK`、`1 BLUE`、`2 GREEN`、`3 LIGHT BLUE`、`4 RED`、`5 YELLOW`，任务一编号对应 `1..6`。
 
-进入状态后访问 `/color_yolo/video_feed`、`/color_yolo/snapshot`、`/color_yolo/result`。该状态的全部检测结果由串口线程输出，坐标为当前帧像素偏移（X 向右为正、Y 向上为正），不做稳定判定或中心筛选。
+进入状态后访问 `/color_yolo/video_feed`、`/color_yolo/snapshot`、`/color_yolo/result`。任务一串口由该状态发送，使用当前帧像素偏移、X向右为正、Y向上为正；LAB 六色状态 `0x03` 仍显示识别结果，但不再发送任务一串口。
 
 ## 九、界面布局与串口行为
 
 - 本地 Qt 窗口以全屏模式覆盖 Xfce 顶部面板，完整占用 800×480 屏幕；
 - 圆环画面为 2×2 四宫格：原图、灰度、边缘、检测叠加；
-- 调试模式右侧「串口」按钮决定串口工作方式：等待请求或连续发送（见第五节）；
-- 扫码显示模式始终为请求-回包；
-- 串口断联后自动重试打开，失败日志限频。
+- 圆环有效检测发送任务二 `task_id=2`；
+- 颜色 YOLO 目标稳定 5 帧后发送任务一 `task_id=1`；
+- 两种模式继续使用原有串口断联重试逻辑。
 
 ## 八、800×480 触摸终端
 

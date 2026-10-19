@@ -11,7 +11,6 @@ import hid_scanner
 import runtime_config
 import system_config
 from camera import CameraSession
-from stm32_serial import SerialOutput
 from view import LatestFrameView
 
 log = logging.getLogger("qr_pipeline")
@@ -27,7 +26,6 @@ class QRResult:
         self.decode_ms = 0.0
         self.decode_fps = 0.0
         self._last_decode_time = 0.0
-        self.serial_output = SerialOutput()
 
     def update(self, found, text, points, decode_ms):
         with self.lock:
@@ -42,7 +40,6 @@ class QRResult:
                 if delta > 0:
                     self.decode_fps = 1.0 / delta
             self._last_decode_time = now
-        self.serial_output.publish(text=text)
 
     def snapshot(self):
         with self.lock:
@@ -233,9 +230,6 @@ class QRPipeline:
 
     def main_jpeg(self):
         return self.display_jpeg()
-
-    def serial_result(self):
-        return self.result.serial_output.snapshot()
 
     def result_json(self):
         result = self.result.snapshot()

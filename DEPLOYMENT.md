@@ -90,8 +90,8 @@ sudo systemctl disable cam-demo.service
 4. 高亮按钮表示当前运行状态；
 5. 摄像头尚未读到首帧时显示等待提示（仅调试模式）；
 6. 摄像头断帧时，原有摄像头重连逻辑继续工作；
-7. USB-TTL 暂时拔出时，串口读写失败会关闭旧句柄，约 1 秒后自动重新打开配置的串口；
-8. 串口线程随程序启动即打开端口并等待 STM32 请求；无目标时回包的目标数量为 0。
+7. USB-TTL 暂时拔出时，串口发送失败会关闭旧句柄，后续有效识别结果会自动重新打开配置的串口；
+8. 无有效识别目标时不会主动打开串口。
 
 ## 7. 远程诊断
 
@@ -148,13 +148,12 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest discover -s tests -v
 真实设备还需验证触摸坐标、摄像头画面、USB-TTL 拔插恢复和 systemd 重启行为。
 
 
-## 10. STM32 串口协议
+## 10. 串口包延时字段
 
-完整协议见 `README.md` 第五节，摘要如下：
+识别发送包现在为 10 字节：
 
-- 请求包：`AA 55 task 55 AA`，5 字节，由 STM32 发送；
-- 视觉回包：`AA 55 task count [id x y]×count delay 55 AA`，不定长，`count` 决定长度；
-- 二维码回包：`AA 55 02 len content 55 AA`，不定长，`len` 决定长度，未识别到时内容为 `0`；
-- 坐标为小端 int16 像素偏移，延时为小端 uint16 毫秒。
+```text
+AA 55 task_id item_id x_low x_high y_low y_high delay_low delay_high
+```
 
-STM32 接收端需要按长度字段解析回包，并在未收到回包时允许重新发送请求。
+最后两个字节是小端 `uint16` 毫秒值，表示对应图像从摄像头读取完成到串口开始写入前的耗时；超过 `65535 ms` 时饱和。STM32 接收端必须同步更新包解析。

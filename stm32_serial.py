@@ -1,30 +1,15 @@
-"""STM32 USB-TTL protocol: fixed 5-byte requests in, variable-length results out."""
+"""Generic STM32 serial sender with USB reconnect support."""
 import struct
 import threading
 import time
 
 import serial
 
-import runtime_config
 import system_config
 
 
-FRAME_HEADER = b"\xAA\x55"
-FRAME_TAIL = b"\x55\xAA"
-REQUEST_LENGTH = 5
-MAX_COUNT = 255
-REQUEST_TASKS = (
-    runtime_config.STATE_RING,
-    runtime_config.STATE_QR,
-    runtime_config.STATE_COLOR,
-    runtime_config.STATE_COLOR_YOLO,
-)
-VISUAL_TASKS = (
-    runtime_config.STATE_RING,
-    runtime_config.STATE_COLOR,
-    runtime_config.STATE_COLOR_YOLO,
-)
-
+_FRAME_HEADER = bytes((0xAA, 0x55))
+_TASK_ITEM_RANGES = {1: (1, 6), 2: (1, 3)}
 _serial = None
 _serial_lock = threading.Lock()
 
@@ -53,31 +38,42 @@ def _close_serial_unlocked():
             _serial = None
 
 
-def close_uart():
-    """Close the shared connection; the next call opens it again."""
-    with _serial_lock:
-        _close_serial_unlocked()
+def uart(item_id, x_mm, y_mm, task_id=1, *, captured_at_ns):
+    """Send one result using the common 10-byte STM32 packet.
 
+    Packet format: ``AA 55 task_id item_id x_low x_high y_low y_high delay_low delay_high``.
+    Task 1 accepts item IDs 1..6; task 2 accepts IDs 1..3. Both current callers
+    send current-frame pixel offsets as signed int16. The final uint16 is elapsed milliseconds
+    from capture completion to immediately before the successful write attempt.
+    x_mm/y_mm argument names remain available for older callers.
+    A failed handle is discarded and this call retries once using the configured
+    serial path. The delay is recomputed after opening the port on each attempt.
+    """
+    task_id = int(task_id)
+    item_id = int(item_id)
+    valid_range = _TASK_ITEM_RANGES.get(task_id)
+    if valid_range is None:
+        raise ValueError("task_id must be 1 or 2")
+    if not valid_range[0] <= item_id <= valid_range[1]:
+        raise ValueError(
+            "item_id must be in %d..%d for task_id %d"
+            % (valid_range[0], valid_range[1], task_id)
+        )
 
-def read_available():
-    """Return bytes already waiting on the port without blocking."""
-    with _serial_lock:
-        try:
-            port = _get_serial()
-            waiting = port.in_waiting
-            return port.read(waiting) if waiting else b""
-        except (serial.SerialException, OSError):
-            _close_serial_unlocked()
-            raise
+    x_mm = max(-32768, min(32767, int(x_mm)))
+    y_mm = max(-32768, min(32767, int(y_mm)))
+    payload = _FRAME_HEADER + struct.pack("<BBhh", task_id, item_id, x_mm, y_mm)
 
-
-def send_packet(packet):
-    """Write one complete frame; a failed handle is dropped and retried once."""
     with _serial_lock:
         last_error = None
         for _attempt in range(2):
             try:
                 port = _get_serial()
+                delay_ms = min(
+                    0xFFFF,
+                    max(0, (time.monotonic_ns() - int(captured_at_ns)) // 1_000_000),
+                )
+                packet = payload + struct.pack("<H", delay_ms)
                 port.write(packet)
                 port.flush()
                 return packet
@@ -87,88 +83,7 @@ def send_packet(packet):
         raise last_error
 
 
-def parse_requests(buffer):
-    """Consume complete request frames from ``buffer`` and return their task codes.
-
-    Bytes that do not form a valid request are skipped one at a time, so a
-    corrupted or partial frame cannot block the frames that follow it.
-    """
-    tasks = []
-    while True:
-        start = buffer.find(FRAME_HEADER)
-        if start < 0:
-            buffer[:] = buffer[-1:] if buffer[-1:] == b"\xAA" else b""
-            return tasks
-        del buffer[:start]
-        if len(buffer) < REQUEST_LENGTH:
-            return tasks
-        if buffer[3:5] == FRAME_TAIL and buffer[2] in REQUEST_TASKS:
-            tasks.append(buffer[2])
-            del buffer[:REQUEST_LENGTH]
-        else:
-            del buffer[0]
-
-
-def _clamp_int16(value):
-    return max(-32768, min(32767, int(value)))
-
-
-def _delay_ms(captured_at_ns):
-    elapsed = (time.monotonic_ns() - int(captured_at_ns)) // 1_000_000
-    return max(0, min(0xFFFF, elapsed))
-
-
-def build_targets_packet(task, targets, captured_at_ns):
-    """Visual result: header, task, count, [id, x, y]*, delay_ms, tail.
-
-    Coordinates are signed int16 pixel offsets; all integers are little-endian.
-    ``delay_ms`` is the time from frame capture to packet construction.
-    """
-    task = int(task)
-    if task not in VISUAL_TASKS:
-        raise ValueError("visual task must be 0x01, 0x03 or 0x04")
-    items = list(targets)[:MAX_COUNT]
-    packet = bytearray(FRAME_HEADER + bytes((task, len(items))))
-    for item_id, x_px, y_px in items:
-        if not 0 <= int(item_id) <= 255:
-            raise ValueError("object id must fit in one byte")
-        packet += struct.pack("<Bhh", int(item_id), _clamp_int16(x_px), _clamp_int16(y_px))
-    packet += struct.pack("<H", _delay_ms(captured_at_ns))
-    packet += FRAME_TAIL
-    return bytes(packet)
-
-
-def build_qr_packet(text):
-    """QR result: header, 0x02, length, UTF-8 content, tail. Empty means ``0``."""
-    content = (text or "").encode("utf-8")
-    if len(content) > MAX_COUNT:
-        content = content[:MAX_COUNT].decode("utf-8", "ignore").encode("utf-8")
-    if not content:
-        content = b"0"
-    return FRAME_HEADER + bytes((runtime_config.STATE_QR, len(content))) + content + FRAME_TAIL
-
-
-def target_offset(point, frame_shape):
-    """Pixel offset from the configured target center; right and up are positive."""
-    height, width = frame_shape[:2]
-    ratio_x, ratio_y = runtime_config.RING_TARGET_CENTER_RATIO
-    x, y = point
-    return round(x - width * ratio_x), round(-(y - height * ratio_y))
-
-
-class SerialOutput:
-    """Latest published result. One render thread writes; the serial worker reads."""
-
-    def __init__(self):
-        self._result = {"seq": 0, "targets": [], "text": "", "captured_at_ns": 0}
-
-    def publish(self, targets=(), text="", captured_at_ns=0):
-        self._result = {
-            "seq": self._result["seq"] + 1,
-            "targets": list(targets),
-            "text": text,
-            "captured_at_ns": captured_at_ns,
-        }
-
-    def snapshot(self):
-        return self._result
+def close_uart():
+    """Close the shared connection; the next ``uart`` call opens it again."""
+    with _serial_lock:
+        _close_serial_unlocked()
