@@ -28,7 +28,7 @@ ring_pipeline.py
 qr_pipeline.py → 独立解码线程 + 显示线程
 color_pipeline.py → 颜色全部候选 → SerialOutput
 color_yolo_pipeline.py → 六色模型全部检测 → SerialOutput
-stm32_serial.py → 协议构包/解析、USB-TTL 收发和失败重连
+stm32_serial.py → 协议构包/解析、UART 收发和失败重连
 serial_responder.py → 串口线程：请求-回包 / 连续发送
 
 capture.py → 原始MJPEG抓拍/编码、会话、连拍、ZIP下载

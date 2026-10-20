@@ -26,9 +26,9 @@ QR_CPU = {0, 1, 2, 3}
 COLOR_CPU = {0, 1, 2, 3}
 COLOR_YOLO_CPU = {0, 1, 2, 3}
 
-# Services and USB-TTL. Environment overrides retain the old deployment API.
+# Services and STM32 UART3-M0 (RK3566, 40-pin 27/28). Environment overrides retain the old deployment API.
 CAPTURE_PORT = 5001
 CALIBRATION_PORT = 5002
-STM32_SERIAL_PORT = os.environ.get("STM32_SERIAL_PORT", "/dev/ttyUSB0")
+STM32_SERIAL_PORT = os.environ.get("STM32_SERIAL_PORT", "/dev/ttyS3")
 STM32_SERIAL_BAUD = int(os.environ.get("STM32_SERIAL_BAUD", "115200"))
 

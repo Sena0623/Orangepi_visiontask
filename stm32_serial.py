@@ -1,4 +1,4 @@
-"""STM32 USB-TTL protocol: fixed 5-byte requests in, variable-length results out."""
+"""STM32 UART protocol (RK3566 UART3-M0): fixed 5-byte requests in, variable-length results out."""
 import struct
 import threading
 import time

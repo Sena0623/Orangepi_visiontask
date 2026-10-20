@@ -7,7 +7,7 @@
 - 800×480 MIPI 屏幕及已识别的触摸输入；
 - 运行用户默认是 `orangepi`；
 - 摄像头使用 `system_config.py` 中固定的 `/dev/v4l/by-path/...` 路径；
-- STM32 默认串口为 `/dev/ttyUSB0`、115200 波特率。
+- STM32 默认串口为 RK3566 UART3-M0 的 `/dev/ttyS3`（40-pin 第 27、28 脚），115200 波特率。
 
 如果实际用户名、X11 授权文件或显示编号不同，安装服务前修改 `deploy/cam-demo.service`。
 
@@ -32,13 +32,14 @@ python3 -m venv .venv
 
 - `runtime_config.py`：四种状态、默认状态、分辨率、帧率、识别阈值；
 - `system_config.py`：摄像头固定路径、模型路径、HTTP 端口、串口路径和波特率。
+- 串口使用 RK3566 UART3-M0，`/boot/orangepiEnv.txt` 的 `overlays` 需包含 `uart3-m0`（当前已启用）。
 
 默认进入扫码显示模式，由 `runtime_config.SCAN_STATE` 指定后台 pipeline（当前为 `STATE_QR (0x02)`）。调试模式进入的识别状态由 `runtime_config.DEBUG_DEFAULT_STATE` 决定，当前与 `runtime_config.DEFAULT_STATE` 相同，即 `STATE_RING (0x01)`。长按时间由 `LONG_PRESS_SECONDS` 决定，当前为 1.5 秒。
 
 如需覆盖串口配置：
 
 ```bash
-export STM32_SERIAL_PORT=/dev/ttyUSB0
+export STM32_SERIAL_PORT=/dev/ttyS3
 export STM32_SERIAL_BAUD=115200
 ```
 
@@ -90,7 +91,7 @@ sudo systemctl disable cam-demo.service
 4. 高亮按钮表示当前运行状态；
 5. 摄像头尚未读到首帧时显示等待提示（仅调试模式）；
 6. 摄像头断帧时，原有摄像头重连逻辑继续工作；
-7. USB-TTL 暂时拔出时，串口读写失败会关闭旧句柄，约 1 秒后自动重新打开配置的串口；
+7. UART 线路暂时断开时，串口读写失败会关闭旧句柄，约 1 秒后自动重新打开配置的串口；
 8. 串口线程随程序启动即打开端口并等待 STM32 请求；无目标时回包的目标数量为 0。
 
 ## 7. 远程诊断
@@ -129,12 +130,11 @@ fuser -v /dev/video0
 ### 串口无法恢复
 
 ```bash
-ls -l /dev/ttyUSB*
-ls -l /dev/serial/by-id/
+ls -l /dev/ttyS3
 journalctl -u cam-demo.service -b | grep -i serial
 ```
 
-如果设备重新枚举为其他路径，按实际稳定路径修改 `STM32_SERIAL_PORT`；程序不会盲目选择另一台 USB 设备。
+串口固定为 RK3566 UART3-M0 的 `/dev/ttyS3`；如需改用其他串口，设置 `STM32_SERIAL_PORT`，程序不做自动探测。
 
 ## 9. 验证命令
 
@@ -145,7 +145,7 @@ journalctl -u cam-demo.service -b | grep -i serial
 QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest discover -s tests -v
 ```
 
-真实设备还需验证触摸坐标、摄像头画面、USB-TTL 拔插恢复和 systemd 重启行为。
+真实设备还需验证触摸坐标、摄像头画面、UART 线路断开恢复和 systemd 重启行为。
 
 
 ## 10. STM32 串口协议
