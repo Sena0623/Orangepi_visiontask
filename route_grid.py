@@ -1,17 +1,16 @@
 """比赛地图的 5×5 格点，与电脑端 route_sim 的几何保持一致。
 
-坐标单位 mm。发送给 32 位端时原点在地图右下角：x' = x − 2400，y' = y，取整数 mm。
+坐标单位 mm，本地绘制和触摸仍使用。发给 32 位端的障碍只发送格子编号（1..21）：
+按 node_ids() 的顺序编号，行优先，R1 → R5，每行 C1 → C5，去掉四个洞。
 本模块不做路径规划；堵路判断在 32 位端完成。
 """
 from __future__ import annotations
-
-import math
 
 AXIS_MM = (275.0, 737.5, 1200.0, 1662.5, 2125.0)
 HOLE_IDS = frozenset({"C2-R2", "C4-R2", "C2-R4", "C4-R4"})
 ROAD_WIDTH_MM = 550.0
 MAP_SIZE_MM = 2400.0
-# 发送坐标的原点在地图右下角 (ORIGIN_X_MM, 0)，x、y 正方向不变。
+# 地图绘制的原点标记在右下角 (ORIGIN_X_MM, 0)，仅用于显示。
 ORIGIN_X_MM = MAP_SIZE_MM
 
 MANUAL_PLAN_ZONE = 2
@@ -62,20 +61,19 @@ def nearest_node_id(x_mm: float, y_mm: float) -> str | None:
     return None
 
 
-def to_wire_mm(value: float) -> int:
-    """四舍五入到整数 mm（半数向上取整）。round() 对 .5 采用银行家舍入，这里不用。"""
+def cell_number(node_id: str) -> int:
+    """格子编号 1..21：node_ids() 中的位置加 1。不存在的格子抛 ValueError。"""
 
-    return int(math.floor(value + 0.5))
+    try:
+        return CELL_NUMBERS[node_id]
+    except KeyError as error:
+        raise ValueError("unknown grid cell: %s" % node_id) from error
 
 
-def wire_obstacles(obstacle_ids: list[str] | tuple[str, ...]) -> list[tuple[int, int]]:
-    """以右下角为原点的发送坐标：x' = x − 2400，y' = y。"""
+def wire_cells(obstacle_ids: list[str] | tuple[str, ...]) -> list[int]:
+    """发给 32 位端的障碍：格子编号列表。"""
 
-    points = []
-    for node_id in obstacle_ids:
-        x_mm, y_mm = node_xy(node_id)
-        points.append((to_wire_mm(x_mm - ORIGIN_X_MM), to_wire_mm(y_mm)))
-    return points
+    return [cell_number(node_id) for node_id in obstacle_ids]
 
 
 def parse_node_id(node_id: str) -> tuple[int, int]:
@@ -85,3 +83,7 @@ def parse_node_id(node_id: str) -> tuple[int, int]:
 
 def _distance_sq(first: tuple[float, float], second: tuple[float, float]) -> float:
     return (first[0] - second[0]) ** 2 + (first[1] - second[1]) ** 2
+
+
+CELL_NUMBERS: dict[str, int] = {node_id: index + 1 for index, node_id in enumerate(node_ids())}
+CELL_COUNT = len(CELL_NUMBERS)

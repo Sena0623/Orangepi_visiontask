@@ -142,7 +142,7 @@ class SerialWorker(threading.Thread):
         self._last_manual_send = now
         try:
             packet = stm32_serial.build_manual_plan_packet(
-                route_grid.wire_obstacles(status.get("manual_obstacles", ()))
+                route_grid.wire_cells(status.get("manual_obstacles", ()))
             )
         except ValueError as exc:
             self._report(exc)

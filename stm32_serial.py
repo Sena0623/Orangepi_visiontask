@@ -5,6 +5,7 @@ import time
 
 import serial
 
+import route_grid
 import runtime_config
 import system_config
 
@@ -151,24 +152,26 @@ def build_qr_packet(text):
     return FRAME_HEADER + bytes((runtime_config.STATE_QR, len(content))) + content + FRAME_TAIL
 
 
-def build_manual_plan_packet(points):
-    """Path-planning obstacles: header, 0x05, count, [x, y]*count, tail.
+def build_manual_plan_packet(cells):
+    """Path-planning obstacles: header, 0x05, count, [cell]*count, tail.
 
-    Points are integer millimetres with the origin at the bottom-right of the map.
-    Each coordinate must fit signed int16 and the count is limited to
-    MANUAL_PLAN_MAX_OBSTACLES. Invalid input raises before anything is written.
+    Each cell is a grid number 1..CELL_COUNT (route_grid.cell_number). Numbers must be
+    distinct and the count is limited to MANUAL_PLAN_MAX_OBSTACLES. Invalid input raises
+    before anything is written.
     """
-    items = [(int(x_mm), int(y_mm)) for x_mm, y_mm in points]
+    items = [int(number) for number in cells]
     if len(items) > runtime_config.MANUAL_PLAN_MAX_OBSTACLES:
         raise ValueError(
             "obstacle count %d exceeds limit %d"
             % (len(items), runtime_config.MANUAL_PLAN_MAX_OBSTACLES)
         )
+    if len(set(items)) != len(items):
+        raise ValueError("duplicate cell number in obstacle list")
+    for number in items:
+        if not 1 <= number <= route_grid.CELL_COUNT:
+            raise ValueError("cell number outside 1..%d: %d" % (route_grid.CELL_COUNT, number))
     packet = bytearray(FRAME_HEADER + bytes((runtime_config.STATE_MANUAL_PLAN, len(items))))
-    for x_mm, y_mm in items:
-        if not (-32768 <= x_mm <= 32767 and -32768 <= y_mm <= 32767):
-            raise ValueError("coordinate outside int16: (%d, %d)" % (x_mm, y_mm))
-        packet += struct.pack("<hh", x_mm, y_mm)
+    packet += bytes(items)
     packet += FRAME_TAIL
     return bytes(packet)
 

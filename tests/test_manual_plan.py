@@ -45,42 +45,62 @@ class RouteGridTests(unittest.TestCase):
         self.assertNotIn("C3-R1", selectable)
         self.assertIn("C3-R3", selectable)
 
-    def test_half_millimetre_rounds_up_not_to_even(self):
-        self.assertEqual(route_grid.to_wire_mm(737.5), 738)
-        self.assertEqual(route_grid.to_wire_mm(1662.5), 1663)
+    def test_cell_numbers_follow_row_major_order_without_holes(self):
+        self.assertEqual(len(route_grid.CELL_NUMBERS), 21)
+        self.assertEqual(sorted(route_grid.CELL_NUMBERS.values()), list(range(1, 22)))
+        self.assertEqual(route_grid.cell_number("C1-R1"), 1)
+        self.assertEqual(route_grid.cell_number("C5-R1"), 5)
+        self.assertEqual(route_grid.cell_number("C1-R2"), 6)
+        self.assertEqual(route_grid.cell_number("C5-R2"), 8)
+        self.assertEqual(route_grid.cell_number("C1-R3"), 9)
+        self.assertEqual(route_grid.cell_number("C3-R3"), 11)
+        self.assertEqual(route_grid.cell_number("C1-R4"), 14)
+        self.assertEqual(route_grid.cell_number("C5-R4"), 16)
+        self.assertEqual(route_grid.cell_number("C1-R5"), 17)
+        self.assertEqual(route_grid.cell_number("C5-R5"), 21)
 
-    def test_wire_coordinates_use_bottom_right_origin(self):
-        self.assertEqual(route_grid.wire_obstacles(["C2-R1"]), [(-1662, 275)])
-        self.assertEqual(route_grid.wire_obstacles(["C3-R3"]), [(-1200, 1200)])
-        self.assertEqual(route_grid.wire_obstacles(["C4-R5"]), [(-737, 2125)])
-        self.assertEqual(route_grid.wire_obstacles(["C1-R1"]), [(-2125, 275)])
+    def test_unknown_cell_is_rejected(self):
+        with self.assertRaises(ValueError):
+            route_grid.cell_number("C2-R2")
+        with self.assertRaises(ValueError):
+            route_grid.cell_number("STOP-WORK")
+
+    def test_wire_cells_map_obstacles_to_numbers(self):
+        self.assertEqual(route_grid.wire_cells(["C2-R1"]), [2])
+        self.assertEqual(route_grid.wire_cells(["C3-R3", "C4-R5", "C1-R1"]), [11, 20, 1])
 
 
 class ManualPlanFrameTests(unittest.TestCase):
     def test_zero_obstacles_frame_has_header_count_and_tail(self):
         self.assertEqual(uart.build_manual_plan_packet([]), bytes.fromhex("aa55050055aa"))
 
-    def test_one_obstacle_uses_little_endian_int16_and_tail(self):
-        packet = uart.build_manual_plan_packet(route_grid.wire_obstacles(["C2-R1"]))
-        self.assertEqual(packet, bytes.fromhex("aa55050182f9130155aa"))
+    def test_one_obstacle_is_a_single_cell_byte(self):
+        packet = uart.build_manual_plan_packet(route_grid.wire_cells(["C2-R1"]))
+        self.assertEqual(packet, bytes.fromhex("aa550501" "02" "55aa"))
 
     def test_two_obstacles_frame(self):
-        packet = uart.build_manual_plan_packet([(-1662, 275), (-1200, 1200)])
-        self.assertEqual(packet, bytes.fromhex("aa550502" "82f91301" "50fbb004" "55aa"))
+        packet = uart.build_manual_plan_packet([11, 1])
+        self.assertEqual(packet, bytes.fromhex("aa550502" "0b01" "55aa"))
 
     def test_sixteen_obstacles_frame_length(self):
-        points = route_grid.wire_obstacles(route_grid.selectable_node_ids(2))
-        packet = uart.build_manual_plan_packet(points)
-        self.assertEqual(len(packet), 2 + 1 + 1 + 4 * 16 + 2)
+        cells = route_grid.wire_cells(route_grid.selectable_node_ids(2))
+        self.assertEqual(len(cells), 16)
+        packet = uart.build_manual_plan_packet(cells)
+        self.assertEqual(len(packet), 2 + 1 + 1 + 16 + 2)
         self.assertEqual(packet[2], cfg.STATE_MANUAL_PLAN)
         self.assertEqual(packet[3], 16)
+        self.assertEqual(list(packet[4:20]), cells)
         self.assertEqual(packet[-2:], uart.FRAME_TAIL)
 
-    def test_over_limit_and_out_of_range_are_rejected(self):
+    def test_over_limit_duplicate_and_out_of_range_are_rejected(self):
         with self.assertRaises(ValueError):
-            uart.build_manual_plan_packet([(0, 0)] * (cfg.MANUAL_PLAN_MAX_OBSTACLES + 1))
+            uart.build_manual_plan_packet(list(range(1, cfg.MANUAL_PLAN_MAX_OBSTACLES + 2)))
         with self.assertRaises(ValueError):
-            uart.build_manual_plan_packet([(40000, 0)])
+            uart.build_manual_plan_packet([2, 2])
+        with self.assertRaises(ValueError):
+            uart.build_manual_plan_packet([0])
+        with self.assertRaises(ValueError):
+            uart.build_manual_plan_packet([22])
 
 
 class RequestFilterTests(unittest.TestCase):
@@ -112,7 +132,7 @@ class ManualPlanWorkerTests(unittest.TestCase):
     def test_locked_plan_sends_every_100_ms(self):
         controller = FakeLockedController(locked=True, obstacles=("C2-R1",))
         sent = self.run_steps(controller, [0.0, 0.05, 0.1, 0.15, 0.2])
-        self.assertEqual(sent, [bytes.fromhex("aa55050182f9130155aa")] * 3)
+        self.assertEqual(sent, [bytes.fromhex("aa550501" "02" "55aa")] * 3)
 
     def test_unlock_stops_sending(self):
         controller = FakeLockedController(locked=True)

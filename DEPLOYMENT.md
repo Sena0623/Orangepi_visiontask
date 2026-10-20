@@ -155,7 +155,7 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest discover -s tests -v
 - 请求包：`AA 55 task 55 AA`，5 字节，由 STM32 发送；默认模式（扫码显示）只响应 `0x02`，调试「等待请求」模式响应 `0x01`–`0x04`；
 - 视觉回包：`AA 55 task count [id x y]×count delay 55 AA`，不定长，`count` 决定长度；
 - 二维码回包：`AA 55 02 len content 55 AA`，不定长，`len` 决定长度，未识别到时内容为 `0`；
-- 路径规划障碍包（路径规划页确认锁定后，每 100 ms 一包）：`AA 55 05 count [x y]×count 55 AA`，`count` 为 0–16，x/y 为小端 int16，单位 mm，原点在地图右下角（`x' = x − 2400`，`y' = y`）；
+- 路径规划障碍包（路径规划页确认锁定后，每 100 ms 一包）：`AA 55 05 count [cell]×count 55 AA`，`count` 为 0–16，`cell` 为 1 字节格子编号 1..21（行优先，R1→R5，C1→C5，去掉四个洞，编号表见 `README.md` 第五节）；
 - 坐标为小端 int16 像素偏移，延时为小端 uint16 毫秒。
 
 STM32 接收端需要按长度字段解析回包，并在未收到回包时允许重新发送请求。
