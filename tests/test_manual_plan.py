@@ -233,6 +233,18 @@ class ScanRequestWorkerTests(unittest.TestCase):
         self.assertEqual(worker.last_scan_text, "")
 
 
+    def test_only_newest_pending_request_is_answered(self):
+        controller = FakeScanController({cfg.STATE_QR: "HELLO", cfg.STATE_RING: "ignored"})
+        worker = serial_responder.SerialWorker(controller, mode=serial_responder.REQUEST)
+        worker.set_mode(serial_responder.REQUEST, scan_display=True)
+        sent = []
+        # Three requests arrive before the worker gets to run: only the last one (QR) is answered.
+        self.feed(worker, self.REQUEST_RING + self.REQUEST_RING + self.REQUEST_QR, sent)
+        self.assertEqual(sent, [uart.build_qr_packet("HELLO")])
+        self.assertEqual(controller.started, [cfg.STATE_QR])
+        self.assertEqual(worker.last_scan_text, "HELLO")
+
+
 class ManualPlanWorkerTests(unittest.TestCase):
     """Drive SerialWorker.step() directly with a fake clock; no thread and no serial port."""
 

@@ -24,10 +24,12 @@ ERROR_LOG_INTERVAL_S = 5.0
 class SerialWorker(threading.Thread):
     """Single owner of the serial port for reads and writes.
 
-    REQUEST: each complete 32-side request switches to its task, waits for the
-    first newly processed result and sends exactly one reply. Only the task codes
-    passed to ``set_mode`` are answered. With ``scan_display`` set, a non-empty QR
-    reply is also kept as ``last_scan_text`` for the white-screen page.
+    REQUEST: the newest complete 32-side request switches to its task, waits for the
+    first newly processed result and sends exactly one reply. Older requests that are
+    still pending in the same step are dropped, so replies never lag behind the newest
+    request. Only the task codes passed to ``set_mode`` are answered. With
+    ``scan_display`` set, a non-empty QR reply is also kept as ``last_scan_text`` for
+    the white-screen page.
     CONTINUOUS: the currently selected pipeline's results are sent whenever a
     new result is published; incoming bytes are discarded.
     MANUAL: while the path-planning obstacles are locked, the full obstacle list is
@@ -101,8 +103,10 @@ class SerialWorker(threading.Thread):
             self._last_key = None
         if mode == REQUEST:
             self._buffer.extend(data)
-            for task in stm32_serial.parse_requests(self._buffer, self._request_tasks):
-                self._answer(task)
+            tasks = stm32_serial.parse_requests(self._buffer, self._request_tasks)
+            # 只回应最新一个请求；积压的旧请求直接丢弃，避免回包越来越滞后。
+            if tasks:
+                self._answer(tasks[-1])
         elif mode == MANUAL:
             self._publish_manual()
         else:
