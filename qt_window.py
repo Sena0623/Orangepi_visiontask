@@ -20,7 +20,6 @@ from PySide6.QtWidgets import (
 import runtime_config
 from plan_page import PlanPage
 from serial_responder import CONTINUOUS, MANUAL, REQUEST
-from stm32_serial import SCAN_REQUEST_TASKS
 
 log = logging.getLogger("qt_window")
 
@@ -121,7 +120,7 @@ class QtVisionWindow(QMainWindow):
         QApplication.instance().installEventFilter(self)
         self._stack.setCurrentWidget(self._debug_page if mode == DEBUG_MODE else self._scan_page)
         if mode == SCAN_MODE:
-            self._apply_serial_mode(REQUEST, SCAN_REQUEST_TASKS)
+            self._apply_serial_mode(REQUEST, scan_display=True)
         else:
             self._apply_serial_mode(self._serial_mode_for_debug())
         self.refresh()
@@ -221,26 +220,30 @@ class QtVisionWindow(QMainWindow):
 
     def enter_debug(self):
         """Show the original controls and start the default debug recognizer."""
-        self._scan_page.clear_text()
+        self._clear_scan_text()
         self._mode = DEBUG_MODE
         self._stack.setCurrentWidget(self._debug_page)
         self.select_state(runtime_config.DEBUG_DEFAULT_STATE)
         self._apply_serial_mode(self._serial_mode_for_debug())
 
     def enter_scan(self):
-        """Restart the QR pipeline so a stale selection cannot skip recognition."""
-        self._scan_page.clear_text()
+        """White-screen mode: idle until a 32-side request; each request runs its task once."""
+        self._clear_scan_text()
         self._mode = SCAN_MODE
         self._stack.setCurrentWidget(self._scan_page)
         self.error_label.clear()
-        self._apply_serial_mode(REQUEST, SCAN_REQUEST_TASKS)
+        self._apply_serial_mode(REQUEST, scan_display=True)
         self.repaint()
         try:
             self.controller.stop()
-            self.controller.set_state(runtime_config.SCAN_STATE)
         except Exception:
-            log.exception("进入扫码显示模式失败")
+            log.exception("进入白屏模式失败")
         self.refresh()
+
+    def _clear_scan_text(self):
+        self._scan_page.clear_text()
+        if self._serial_worker is not None:
+            self._serial_worker.clear_scan_text()
 
     def _enter_plan_state(self):
         """Path planning: select state 0x05 (stops the camera) and stream the locked obstacles."""
@@ -257,13 +260,10 @@ class QtVisionWindow(QMainWindow):
     def _serial_mode_for_debug(self):
         return REQUEST if self.serial_toggle.isChecked() else CONTINUOUS
 
-    def _apply_serial_mode(self, mode, request_tasks=None):
+    def _apply_serial_mode(self, mode, request_tasks=None, scan_display=False):
         if self._serial_worker is None:
             return
-        if request_tasks is None:
-            self._serial_worker.set_mode(mode)
-        else:
-            self._serial_worker.set_mode(mode, request_tasks)
+        self._serial_worker.set_mode(mode, request_tasks, scan_display=scan_display)
 
     def _update_serial_toggle_text(self, checked):
         self.serial_toggle.setText("串口：等待请求" if checked else "串口：连续发送")
@@ -378,13 +378,11 @@ class QtVisionWindow(QMainWindow):
         self.error_label.setText(f"提示：{error}" if error else "")
 
     def _refresh_scan(self):
-        status = self.controller.status()
-        if status.get("state_code") != runtime_config.SCAN_STATE or not status.get("active"):
+        # Read only the serial worker's last reply: controller.status() can block
+        # while a pipeline starts, and the page must keep the last decoded text.
+        if self._serial_worker is None:
             return
-        pipeline = self.controller.get_pipeline()
-        if pipeline is None:
-            return
-        text = pipeline.result_json().get("text") or ""
+        text = self._serial_worker.last_scan_text
         if text:
             self._scan_page.set_text(text)
 

@@ -20,8 +20,8 @@ REQUEST_TASKS = (
     runtime_config.STATE_COLOR,
     runtime_config.STATE_COLOR_YOLO,
 )
-# 默认模式只响应二维码请求；调试页“等待请求”模式使用 REQUEST_TASKS。
-SCAN_REQUEST_TASKS = (runtime_config.STATE_QR,)
+# 白屏模式（扫码显示）与调试页“等待请求”模式一样响应全部任务请求。
+SCAN_REQUEST_TASKS = REQUEST_TASKS
 VISUAL_TASKS = (
     runtime_config.STATE_RING,
     runtime_config.STATE_COLOR,

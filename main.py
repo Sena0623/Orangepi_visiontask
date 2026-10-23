@@ -44,9 +44,9 @@ def _run_http(host, port):
 def main():
     args = parse_args()
     cv2.setNumThreads(system_config.OPENCV_THREADS)
-    log.info("启动状态：0x%02X（扫码显示）", runtime_config.SCAN_STATE)
+    # 白屏模式开机待机：不启动任何 pipeline，首个任务请求到达时才启动对应功能。
+    log.info("启动状态：白屏待机，等待 32 端任务请求")
 
-    controller.start(initial_state=runtime_config.SCAN_STATE)
     serial_worker.start()
     http_thread = threading.Thread(
         target=_run_http,

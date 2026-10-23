@@ -26,7 +26,8 @@ class SerialWorker(threading.Thread):
 
     REQUEST: each complete 32-side request switches to its task, waits for the
     first newly processed result and sends exactly one reply. Only the task codes
-    passed to ``set_mode`` are answered.
+    passed to ``set_mode`` are answered. With ``scan_display`` set, a non-empty QR
+    reply is also kept as ``last_scan_text`` for the white-screen page.
     CONTINUOUS: the currently selected pipeline's results are sent whenever a
     new result is published; incoming bytes are discarded.
     MANUAL: while the path-planning obstacles are locked, the full obstacle list is
@@ -38,6 +39,9 @@ class SerialWorker(threading.Thread):
         self.controller = controller
         self._mode = self._checked(mode)
         self._request_tasks = stm32_serial.REQUEST_TASKS
+        self._scan_display = False
+        self._scan_lock = threading.Lock()
+        self._last_scan_text = ""
         self._active_mode = None
         self._running = True
         self._buffer = bytearray()
@@ -56,16 +60,27 @@ class SerialWorker(threading.Thread):
     def mode(self):
         return self._mode
 
-    def set_mode(self, mode, request_tasks=None):
+    @property
+    def last_scan_text(self):
+        with self._scan_lock:
+            return self._last_scan_text
+
+    def clear_scan_text(self):
+        with self._scan_lock:
+            self._last_scan_text = ""
+
+    def set_mode(self, mode, request_tasks=None, scan_display=False):
         """Takes effect on the worker thread's next step; buffered bytes are dropped there.
 
         ``request_tasks`` limits which task codes REQUEST mode answers. None keeps all of
-        stm32_serial.REQUEST_TASKS.
+        stm32_serial.REQUEST_TASKS. ``scan_display`` enables keeping QR text for the
+        white-screen page; every other mode leaves it False.
         """
         self._mode = self._checked(mode)
         self._request_tasks = tuple(
             stm32_serial.REQUEST_TASKS if request_tasks is None else request_tasks
         )
+        self._scan_display = bool(scan_display)
 
     def run(self):
         while self._running:
@@ -107,6 +122,10 @@ class SerialWorker(threading.Thread):
         except Exception as exc:
             self._report(exc)
         self._send(self._packet(task, result))
+        # 空结果回复 "0"，但不覆盖白屏上已有的内容；只有解出数据才更新。
+        if self._scan_display and task == runtime_config.STATE_QR and result and result["text"]:
+            with self._scan_lock:
+                self._last_scan_text = result["text"]
 
     def _wait_for_new_result(self, pipeline):
         if pipeline is None:

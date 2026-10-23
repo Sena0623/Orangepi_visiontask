@@ -104,13 +104,133 @@ class ManualPlanFrameTests(unittest.TestCase):
 
 
 class RequestFilterTests(unittest.TestCase):
-    def test_default_mode_answers_only_qr_requests(self):
+    def test_scan_mode_answers_all_request_tasks(self):
         buffer = bytearray(b"\xaa\x55\x01\x55\xaa" + b"\xaa\x55\x03\x55\xaa" + b"\xaa\x55\x02\x55\xaa")
-        self.assertEqual(uart.parse_requests(buffer, uart.SCAN_REQUEST_TASKS), [cfg.STATE_QR])
+        self.assertEqual(
+            uart.parse_requests(buffer, uart.SCAN_REQUEST_TASKS),
+            [cfg.STATE_RING, cfg.STATE_COLOR, cfg.STATE_QR],
+        )
 
     def test_debug_request_mode_keeps_all_visual_requests(self):
         buffer = bytearray(b"\xaa\x55\x01\x55\xaa" + b"\xaa\x55\x04\x55\xaa")
         self.assertEqual(uart.parse_requests(buffer), [cfg.STATE_RING, cfg.STATE_COLOR_YOLO])
+
+
+class FakeScanPipeline:
+    """Every poll yields a newly processed result, so the first poll after a request is fresh."""
+
+    def __init__(self, state, text):
+        self.state_name = state
+        self.text = text
+        self.seq = 0
+        self.stopped = 0
+
+    def serial_result(self):
+        self.seq += 1
+        return {"seq": self.seq, "targets": [], "text": self.text, "captured_at_ns": 0}
+
+    def stop(self):
+        self.stopped += 1
+
+
+class FakeScanController:
+    def __init__(self, texts=None):
+        self.texts = dict(texts or {})
+        self.pipeline = None
+        self.state = None
+        self.started = []
+
+    def set_state(self, state):
+        if self.pipeline is not None and self.state == state:
+            return
+        if self.pipeline is not None:
+            self.pipeline.stop()
+        self.pipeline = FakeScanPipeline(state, self.texts.get(state, ""))
+        self.state = state
+        self.started.append(state)
+
+    def get_pipeline(self):
+        return self.pipeline
+
+    def stop(self):
+        if self.pipeline is not None:
+            self.pipeline.stop()
+        self.pipeline = None
+
+
+class ScanRequestWorkerTests(unittest.TestCase):
+    """White-screen flow: one reply per request, pipeline kept until another task is requested."""
+
+    REQUEST_QR = b"\xaa\x55\x02\x55\xaa"
+    REQUEST_RING = b"\xaa\x55\x01\x55\xaa"
+
+    def feed(self, worker, data, sent):
+        with patch.object(uart, "read_available", return_value=data), patch.object(
+            uart, "send_packet", side_effect=lambda packet: sent.append(packet) or packet
+        ):
+            worker.step()
+
+    def test_request_replies_once_and_keeps_pipeline_running(self):
+        controller = FakeScanController({cfg.STATE_QR: "HELLO"})
+        worker = serial_responder.SerialWorker(controller, mode=serial_responder.REQUEST)
+        worker.set_mode(serial_responder.REQUEST, scan_display=True)
+        sent = []
+        self.feed(worker, self.REQUEST_QR, sent)
+        self.assertEqual(sent, [uart.build_qr_packet("HELLO")])
+        self.assertEqual(controller.started, [cfg.STATE_QR])
+        self.assertIsNotNone(controller.get_pipeline())
+        self.assertEqual(worker.last_scan_text, "HELLO")
+
+    def test_same_task_again_does_not_restart_pipeline(self):
+        controller = FakeScanController({cfg.STATE_QR: "HELLO"})
+        worker = serial_responder.SerialWorker(controller, mode=serial_responder.REQUEST)
+        worker.set_mode(serial_responder.REQUEST, scan_display=True)
+        sent = []
+        self.feed(worker, self.REQUEST_QR, sent)
+        self.feed(worker, self.REQUEST_QR, sent)
+        self.assertEqual(len(sent), 2)
+        self.assertEqual(controller.started, [cfg.STATE_QR])
+
+    def test_different_task_stops_previous_pipeline_and_starts_new_one(self):
+        controller = FakeScanController({cfg.STATE_QR: "HELLO"})
+        worker = serial_responder.SerialWorker(controller, mode=serial_responder.REQUEST)
+        worker.set_mode(serial_responder.REQUEST, scan_display=True)
+        sent = []
+        self.feed(worker, self.REQUEST_QR, sent)
+        qr_pipeline = controller.get_pipeline()
+        self.feed(worker, self.REQUEST_RING, sent)
+        self.assertEqual(controller.started, [cfg.STATE_QR, cfg.STATE_RING])
+        self.assertEqual(qr_pipeline.stopped, 1)
+        self.assertEqual(controller.get_pipeline().state_name, cfg.STATE_RING)
+
+    def test_empty_qr_replies_zero_and_keeps_previous_scan_text(self):
+        controller = FakeScanController({cfg.STATE_QR: "HELLO"})
+        worker = serial_responder.SerialWorker(controller, mode=serial_responder.REQUEST)
+        worker.set_mode(serial_responder.REQUEST, scan_display=True)
+        sent = []
+        self.feed(worker, self.REQUEST_QR, sent)
+        controller.pipeline.text = ""
+        self.feed(worker, self.REQUEST_QR, sent)
+        self.assertEqual(sent[-1], uart.build_qr_packet(""))
+        self.assertEqual(worker.last_scan_text, "HELLO")
+
+    def test_visual_request_does_not_change_scan_text(self):
+        controller = FakeScanController({cfg.STATE_QR: "HELLO", cfg.STATE_RING: "ignored"})
+        worker = serial_responder.SerialWorker(controller, mode=serial_responder.REQUEST)
+        worker.set_mode(serial_responder.REQUEST, scan_display=True)
+        sent = []
+        self.feed(worker, self.REQUEST_QR, sent)
+        self.feed(worker, self.REQUEST_RING, sent)
+        self.assertEqual(worker.last_scan_text, "HELLO")
+
+    def test_debug_request_mode_never_stores_scan_text(self):
+        controller = FakeScanController({cfg.STATE_QR: "HELLO"})
+        worker = serial_responder.SerialWorker(controller, mode=serial_responder.REQUEST)
+        worker.set_mode(serial_responder.REQUEST)
+        sent = []
+        self.feed(worker, self.REQUEST_QR, sent)
+        self.assertEqual(sent, [uart.build_qr_packet("HELLO")])
+        self.assertEqual(worker.last_scan_text, "")
 
 
 class ManualPlanWorkerTests(unittest.TestCase):

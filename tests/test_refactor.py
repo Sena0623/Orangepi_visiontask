@@ -845,7 +845,7 @@ class ScanModeWindowTests(unittest.TestCase):
     def make_window(self, mode="scan", state=cfg.STATE_QR):
         from qt_window import QtVisionWindow
         controller = FakeStateController(state)
-        window = QtVisionWindow(controller, mode=mode)
+        window = QtVisionWindow(controller, mode=mode, serial_worker=FakeSerialWorker())
         self.addCleanup(window.close)
         window.resize(800, 480)
         window.show()
@@ -884,18 +884,22 @@ class ScanModeWindowTests(unittest.TestCase):
         self.assertEqual(image.pixelColor(400, 240).name(), "#ffffff")
 
     def test_scan_text_keeps_last_valid_result_and_replaces_with_new_one(self):
-        window, controller = self.make_window()
+        window, _ = self.make_window()
         window.refresh()
         self.assertEqual(window._scan_page.text(), "")
-        controller.pipeline.result_json = lambda: {"text": "123456"}
+        window._serial_worker.last_scan_text = "123456"
         window.refresh()
         self.assertEqual(window._scan_page.text(), "123456")
-        controller.pipeline.result_json = lambda: {"text": ""}
         window.refresh()
         self.assertEqual(window._scan_page.text(), "123456")
-        controller.pipeline.result_json = lambda: {"text": "HELLO-世界"}
+        window._serial_worker.last_scan_text = "HELLO-世界"
         window.refresh()
         self.assertEqual(window._scan_page.text(), "HELLO-世界")
+
+    def test_scan_mode_enables_scan_display_and_answers_all_requests(self):
+        window, _ = self.make_window()
+        self.assertEqual(window._serial_worker.modes[-1], "request")
+        self.assertTrue(window._serial_worker.scan_display[-1])
 
     def test_overflowing_scan_text_is_truncated_inside_800_by_480_page(self):
         from PySide6.QtCore import QRect
@@ -927,11 +931,12 @@ class ScanModeWindowTests(unittest.TestCase):
 
     def test_enter_debug_clears_scan_text_and_selects_default_state(self):
         window, controller = self.make_window()
-        controller.pipeline.result_json = lambda: {"text": "123456"}
+        window._serial_worker.last_scan_text = "123456"
         window.refresh()
         window.enter_debug()
         self.assertIs(window._stack.currentWidget(), window._debug_page)
         self.assertEqual(window._scan_page.text(), "")
+        self.assertEqual(window._serial_worker.last_scan_text, "")
         self.assertIn(("set_state", cfg.DEBUG_DEFAULT_STATE), controller.calls)
         self.assertTrue(window._buttons[cfg.DEBUG_DEFAULT_STATE].isChecked())
         self.assertEqual(len(window._buttons), 4)
@@ -943,14 +948,15 @@ class ScanModeWindowTests(unittest.TestCase):
         self.assertIs(window._stack.currentWidget(), window._debug_page)
         self.assertIn("切换失败", window.error_label.text())
 
-    def test_enter_scan_restarts_qr_even_when_debug_already_selected_qr(self):
+    def test_enter_scan_stops_debug_pipeline_and_goes_idle(self):
         window, controller = self.make_window(mode="debug", state=cfg.STATE_QR)
-        old_pipeline = controller.pipeline
         window.enter_scan()
-        self.assertEqual(controller.calls, [("stop",), ("set_state", cfg.SCAN_STATE)])
-        self.assertIsNot(controller.pipeline, old_pipeline)
+        self.assertEqual(controller.calls, [("stop",)])
+        self.assertIsNone(controller.pipeline)
         self.assertIs(window._stack.currentWidget(), window._scan_page)
         self.assertEqual(window._scan_page.text(), "")
+        self.assertEqual(window._serial_worker.modes[-1], "request")
+        self.assertTrue(window._serial_worker.scan_display[-1])
 
     def test_debug_buttons_still_switch_states(self):
         from PySide6.QtCore import QPoint
@@ -991,7 +997,7 @@ class ScanModeWindowTests(unittest.TestCase):
         self.assertIs(window._stack.currentWidget(), window._scan_page)
         QTest.mouseRelease(button, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(10, 10))
         QTest.qWait(100)
-        self.assertEqual(controller.calls, [("stop",), ("set_state", cfg.SCAN_STATE)])
+        self.assertEqual(controller.calls, [("stop",)])
         self.assertFalse(button.isDown())
         self.assertFalse(button.isChecked())
 
@@ -1017,7 +1023,7 @@ class ScanModeWindowTests(unittest.TestCase):
         QTest.qWait(1700)
         self.release(window, (400, 240))
         self.assertIs(window._stack.currentWidget(), window._scan_page)
-        self.assertEqual(controller.calls[-2:], [("stop",), ("set_state", cfg.SCAN_STATE)])
+        self.assertEqual(controller.calls[-1:], [("stop",)])
 
     def test_new_press_after_lost_release_can_still_long_press(self):
         from PySide6.QtTest import QTest
@@ -1044,10 +1050,16 @@ class ScanModeWindowTests(unittest.TestCase):
 class FakeSerialWorker:
     def __init__(self):
         self.modes = []
+        self.scan_display = []
         self.last_error = ""
+        self.last_scan_text = ""
 
-    def set_mode(self, mode, request_tasks=None):
+    def set_mode(self, mode, request_tasks=None, scan_display=False):
         self.modes.append(mode)
+        self.scan_display.append(scan_display)
+
+    def clear_scan_text(self):
+        self.last_scan_text = ""
 
 
 class SerialToggleWindowTests(unittest.TestCase):
