@@ -8,6 +8,8 @@ import threading
 import cv2
 import runtime_config
 import system_config
+import yolo
+from camera import close_shared_cameras, open_shared_cameras
 from qt_app import create as create_qt_app
 from scanner_uart import ScannerReader
 from serial_responder import SerialWorker
@@ -42,11 +44,33 @@ def _run_http(host, port):
         log.exception("后台诊断 HTTP 服务启动或运行失败")
 
 
+def preload_models():
+    """Load and warm up each YOLO model once; a failure only logs and the state loads it later."""
+    specs = (
+        (system_config.MODEL_PATH, None, None),
+        (system_config.COLOR_YOLO_MODEL_PATH, runtime_config.COLOR_YOLO_CLASS_NAMES, 128),
+    )
+    for path, class_names, input_size in specs:
+        try:
+            if class_names is None:
+                yolo.get_yolo(path)
+            else:
+                yolo.get_yolo(path, class_names, input_size=input_size)
+        except Exception:
+            log.exception("模型预加载失败：%s", path)
+
+
 def main():
     args = parse_args()
     cv2.setNumThreads(system_config.OPENCV_THREADS)
     # 白屏模式开机待机：不启动任何 pipeline，首个任务请求到达时才启动对应功能。
     log.info("启动状态：白屏待机，等待 32 端任务请求")
+    # 两个摄像头开机即打开并保持打开；模型开机即加载一次，之后切换功能不再重复加载。
+    open_shared_cameras([
+        (system_config.RING_CAMERA_DEVICE, "ring_camera", "圆环与颜色识别", runtime_config.RING_RUNTIME),
+        (system_config.QR_CAMERA_DEVICE, "qr_camera", "二维码识别", runtime_config.QR_RUNTIME),
+    ])
+    preload_models()
 
     serial_worker.start()
     http_thread = threading.Thread(
@@ -66,6 +90,7 @@ def main():
     finally:
         serial_worker.stop()
         controller.stop()
+        close_shared_cameras()
         close_uart()
 
 

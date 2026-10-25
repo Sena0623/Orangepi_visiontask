@@ -6,7 +6,7 @@ import cv2
 import runtime_config
 import system_config
 import yolo
-from camera import CameraSession
+from camera import shared_camera
 from stm32_serial import SerialOutput, target_offset
 from view import LatestFrameView
 
@@ -15,7 +15,7 @@ class ColorYoloPipeline:
     state_name = "color_yolo"
 
     def __init__(self):
-        self.camera = CameraSession("color_yolo_camera", "六色物料YOLO识别", system_config.RING_CAMERA_DEVICE, runtime_config.COLOR_YOLO_RUNTIME)
+        self.camera = shared_camera(device=system_config.RING_CAMERA_DEVICE, name="color_yolo_camera", purpose="六色物料YOLO识别", settings=runtime_config.COLOR_YOLO_RUNTIME)
         self.model = None
         self.display_view = None
         self.serial_output = SerialOutput()
@@ -26,7 +26,7 @@ class ColorYoloPipeline:
             self.camera.start()
             if not self.camera.wait_for_frame():
                 raise RuntimeError("5秒内未读到六色YOLO摄像头第一帧")
-            self.model = yolo.Yolo(system_config.COLOR_YOLO_MODEL_PATH, runtime_config.COLOR_YOLO_CLASS_NAMES, input_size=128)
+            self.model = yolo.get_yolo(system_config.COLOR_YOLO_MODEL_PATH, runtime_config.COLOR_YOLO_CLASS_NAMES, input_size=128)
             settings = runtime_config.COLOR_YOLO_RUNTIME
             self.display_view = LatestFrameView("color-yolo-display", self.camera, self._render, settings["process_fps"], settings["jpeg_quality"], system_config.COLOR_YOLO_CPU)
             self.display_view.start()
@@ -94,4 +94,3 @@ class ColorYoloPipeline:
             self.display_view.stop()
         self.display_view = None
         self.model = None
-        self.camera.stop()

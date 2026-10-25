@@ -9,7 +9,7 @@ import numpy as np
 
 import runtime_config
 import system_config
-from camera import CameraSession
+from camera import shared_camera
 from stm32_serial import SerialOutput
 from view import LatestFrameView
 
@@ -129,12 +129,7 @@ class QRPipeline:
     state_name = "qr"
 
     def __init__(self):
-        self.camera = CameraSession(
-            "qr_camera",
-            "二维码识别",
-            system_config.QR_CAMERA_DEVICE,
-            runtime_config.QR_RUNTIME,
-        )
+        self.camera = shared_camera(device=system_config.QR_CAMERA_DEVICE, name="qr_camera", purpose="二维码识别", settings=runtime_config.QR_RUNTIME)
         self.result = QRResult()
         self.decoder = None
         self.display_view = None
@@ -240,6 +235,5 @@ class QRPipeline:
             self.display_view.stop()
         self.decoder = None
         self.display_view = None
-        self.camera.stop()
 
 

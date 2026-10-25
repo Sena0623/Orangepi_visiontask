@@ -626,12 +626,76 @@ class FrameTimestampViewTests(unittest.TestCase):
 class CameraAndCalibrationTests(unittest.TestCase):
     def run_one_frame(self, session, frame):
         session.running = True
-        def read():
+        session._demand_until = float('inf')  # a consumer wants decoded frames
+        def grab():
             session.running = False
-            return True, frame.copy()
-        session.cap = SimpleNamespace(isOpened=lambda: True, read=read)
+            return True
+        session.cap = SimpleNamespace(isOpened=lambda: True, grab=grab, retrieve=lambda: (True, frame.copy()))
         session._read_loop()
         return session.get_frame()[1]
+
+    def test_idle_camera_only_grabs_without_decoding(self):
+        session = camera.CameraSession('test', 'test', '/dev/test', {'width': 320, 'height': 240, 'capture_fps': 30})
+        grabs, retrieves = [], []
+        def grab():
+            grabs.append(True)
+            session.running = len(grabs) < 3
+            return True
+        def retrieve():
+            retrieves.append(True)
+            return True, np.zeros((240, 320, 3), np.uint8)
+        session.running = True
+        session.cap = SimpleNamespace(isOpened=lambda: True, grab=grab, retrieve=retrieve)
+        session._read_loop()
+        self.assertEqual(len(grabs), 3)
+        self.assertEqual(retrieves, [])
+        self.assertFalse(session.status()['decoding'])
+        self.assertEqual(session.get_frame(), (-1, None, 0))
+
+    def test_shared_camera_is_one_session_per_device(self):
+        first = camera.shared_camera(device='/dev/shared-test', name='a', purpose='a',
+                                     settings={'width': 320, 'height': 240, 'capture_fps': 30})
+        second = camera.shared_camera(device='/dev/shared-test', name='b', purpose='b',
+                                      settings={'width': 640, 'height': 480, 'capture_fps': 15})
+        self.assertIs(first, second)
+        self.assertEqual(first.width, 320)
+        self.assertEqual(first.name, 'a')
+        camera._shared_cameras.pop('/dev/shared-test', None)
+
+    def test_each_pipeline_requests_its_configured_device(self):
+        import ring_pipeline, color_pipeline, color_yolo_pipeline, qr_pipeline
+        import system_config as sc
+        import runtime_config as rc
+        cases = [
+            (ring_pipeline, ring_pipeline.RingPipeline, sc.RING_CAMERA_DEVICE, 'ring_camera'),
+            (color_pipeline, color_pipeline.ColorPipeline, sc.RING_CAMERA_DEVICE, 'color_camera'),
+            (color_yolo_pipeline, color_yolo_pipeline.ColorYoloPipeline, sc.RING_CAMERA_DEVICE, 'color_yolo_camera'),
+            (qr_pipeline, qr_pipeline.QRPipeline, sc.QR_CAMERA_DEVICE, 'qr_camera'),
+        ]
+        for module, pipeline_class, device, name in cases:
+            with self.subTest(pipeline=pipeline_class.__name__), patch.object(module, 'shared_camera') as shared:
+                pipeline_class()
+            shared.assert_called_once()
+            kwargs = shared.call_args.kwargs
+            self.assertEqual(kwargs['device'], device)
+            self.assertEqual(kwargs['name'], name)
+            self.assertIsInstance(kwargs['settings'], dict)
+
+    def test_get_yolo_loads_each_model_once(self):
+        import yolo
+        yolo._model_cache.clear()
+        loads = []
+        class FakeYolo:
+            def __init__(self, path, class_names=None, input_size=None):
+                loads.append(path)
+        with patch.object(yolo, 'Yolo', FakeYolo):
+            first = yolo.get_yolo('/m/ring.onnx')
+            second = yolo.get_yolo('/m/ring.onnx')
+            other = yolo.get_yolo('/m/color.onnx', ('A',), input_size=128)
+        self.assertIs(first, second)
+        self.assertIsNot(first, other)
+        self.assertEqual(loads, ['/m/ring.onnx', '/m/color.onnx'])
+        yolo._model_cache.clear()
 
     def test_camera_publishes_capture_timestamp_with_frame(self):
         session = camera.CameraSession('test', 'test', '/dev/test', {'width': 320, 'height': 240, 'capture_fps': 30})
@@ -666,7 +730,8 @@ class CameraAndCalibrationTests(unittest.TestCase):
         session = camera.CameraSession('test', 'test', '/dev/test',
                                        {'width': 320, 'height': 240, 'capture_fps': 30})
         released = []
-        session.cap = SimpleNamespace(isOpened=lambda: True, read=lambda: (False, None),
+        session._demand_until = float('inf')
+        session.cap = SimpleNamespace(isOpened=lambda: True, grab=lambda: False,
                                       release=lambda: released.append(True))
         session.running = True
         def reopen():

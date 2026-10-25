@@ -10,6 +10,8 @@ import numpy as np
 from image_output import encode_jpeg
 
 log = logging.getLogger("camera")
+# 有人取帧后，这段时间内读取线程才逐帧解码；空闲时只 grab 不解码，设备保持打开。
+DEMAND_HOLD_S = 0.5
 
 
 class CameraError(RuntimeError):
@@ -46,6 +48,7 @@ class CameraSession:
         self.negotiated_height = 0.0
         self.reconnects = 0
         self.error = ""
+        self._demand_until = 0.0
 
     def start(self):
         if self.running:
@@ -163,6 +166,22 @@ class CameraSession:
             move_y,
         )
 
+    def _demand(self):
+        """Mark that a consumer wants decoded frames for the next DEMAND_HOLD_S seconds."""
+        self._demand_until = time.monotonic() + DEMAND_HOLD_S
+
+    def keep_open(self):
+        """Run the reader thread from now on; the device is opened and retried inside it."""
+        if self.running:
+            return
+        self.running = True
+        self.thread = threading.Thread(
+            target=self._read_loop,
+            name=self.name + "-camera",
+            daemon=True,
+        )
+        self.thread.start()
+
     def _read_loop(self):
         failed_reads = 0
         while self.running:
@@ -176,9 +195,10 @@ class CameraSession:
                     time.sleep(1.0)
                 continue
 
-            ok, frame = cap.read()
+            # grab() 只取原始帧，几乎不占 CPU；解码只在有人需要画面时做。
+            ok = cap.grab()
             captured_at_ns = time.monotonic_ns()
-            if not ok or frame is None:
+            if not ok:
                 failed_reads += 1
                 if failed_reads >= 30:
                     log.warning("[%s] 连续读帧失败，重连固定物理端口", self.name)
@@ -189,29 +209,42 @@ class CameraSession:
                 continue
 
             failed_reads = 0
-            if self.calibration is not None:
-                self._prepare_undistort(frame)
-                map_x, map_y = self.undistort_maps
-                frame = cv2.remap(
-                    frame, map_x, map_y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT
-                )
-            if self.resize_output and frame.shape[1::-1] != (self.width, self.height):
-                frame = cv2.resize(
-                    frame, (self.width, self.height), interpolation=cv2.INTER_AREA
-                )
-            with self.lock:
-                self.latest = frame
-                self.latest_captured_at_ns = captured_at_ns
-                self.frame_id += 1
-                self.frame_count += 1
-                now = time.monotonic()
-                elapsed = now - self.last_fps_time
-                if elapsed >= 2.0:
-                    self.capture_fps = self.frame_count / elapsed
-                    self.frame_count = 0
-                    self.last_fps_time = now
+            self._count_grab()
+            if time.monotonic() < self._demand_until:
+                self._decode_grabbed(cap, captured_at_ns)
+
+    def _count_grab(self):
+        """capture_fps 统计取帧速率，与是否解码无关。"""
+        with self.lock:
+            self.frame_count += 1
+            now = time.monotonic()
+            elapsed = now - self.last_fps_time
+            if elapsed >= 2.0:
+                self.capture_fps = self.frame_count / elapsed
+                self.frame_count = 0
+                self.last_fps_time = now
+
+    def _decode_grabbed(self, cap, captured_at_ns):
+        ok, frame = cap.retrieve()
+        if not ok or frame is None:
+            return
+        if self.calibration is not None:
+            self._prepare_undistort(frame)
+            map_x, map_y = self.undistort_maps
+            frame = cv2.remap(
+                frame, map_x, map_y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT
+            )
+        if self.resize_output and frame.shape[1::-1] != (self.width, self.height):
+            frame = cv2.resize(
+                frame, (self.width, self.height), interpolation=cv2.INTER_AREA
+            )
+        with self.lock:
+            self.latest = frame
+            self.latest_captured_at_ns = captured_at_ns
+            self.frame_id += 1
 
     def wait_for_frame(self, timeout=5.0):
+        self._demand()
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             with self.lock:
@@ -222,6 +255,7 @@ class CameraSession:
 
     def get_frame(self):
         """Return one atomic snapshot: (frame_id, BGR copy, captured_at_ns)."""
+        self._demand()
         with self.lock:
             if self.latest is None:
                 return -1, None, 0
@@ -252,6 +286,7 @@ class CameraSession:
             "reconnects": self.reconnects,
             "error": self.error,
             "undistort": self.calibration is not None,
+            "decoding": time.monotonic() < self._demand_until,
         }
 
     def stop(self):
@@ -266,8 +301,34 @@ class CameraSession:
             self.latest_captured_at_ns = 0
 
 
+# 同一物理设备只创建一个 CameraSession，所有功能共用；功能切换时不再关闭摄像头。
+_shared_cameras = {}
+_shared_lock = threading.Lock()
 
 
+def shared_camera(device, name, purpose, settings):
+    """Return the process-wide CameraSession for ``device``, creating it on first use."""
+    with _shared_lock:
+        session = _shared_cameras.get(device)
+        if session is None:
+            session = CameraSession(name, purpose, device, settings)
+            _shared_cameras[device] = session
+        return session
 
 
+def open_shared_cameras(specs):
+    """Open every (device, name, purpose, settings) spec at start-up and keep it open."""
+    for device, name, purpose, settings in specs:
+        shared_camera(device, name, purpose, settings).keep_open()
 
+
+def close_shared_cameras():
+    """Stop each reader thread first, then release the device (never release mid-grab)."""
+    with _shared_lock:
+        sessions = list(_shared_cameras.values())
+    for session in sessions:
+        session.running = False
+        if session.thread and session.thread.is_alive():
+            session.thread.join(timeout=2.0)
+        session.thread = None
+        session._release()

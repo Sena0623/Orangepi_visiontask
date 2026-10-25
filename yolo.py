@@ -15,6 +15,7 @@
 """
 import logging
 import os
+import threading
 import time
 
 import cv2
@@ -36,6 +37,21 @@ UPSCALE = 2                       # 调试图相对原帧的放大倍数
 BOX_COLOR = (0, 255, 0)
 LABEL_TEXT_COLOR = (0, 0, 0)
 STATUS_COLOR = (255, 255, 255)
+
+
+_model_cache = {}
+_model_cache_lock = threading.Lock()
+
+
+def get_yolo(model_path=MODEL_PATH, class_names=CLASS_NAMES, input_size=INPUT_SIZE):
+    """Return a cached Yolo for this model/config; load and warm up only on first use."""
+    key = (os.path.abspath(model_path), tuple(class_names), int(input_size))
+    with _model_cache_lock:
+        model = _model_cache.get(key)
+        if model is None:
+            model = Yolo(model_path, class_names, input_size=input_size)
+            _model_cache[key] = model
+        return model
 
 
 class Yolo:

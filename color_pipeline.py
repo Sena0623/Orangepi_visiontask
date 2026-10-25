@@ -7,7 +7,7 @@ import numpy as np
 
 import runtime_config
 import system_config
-from camera import CameraSession
+from camera import shared_camera
 from view import LatestFrameView
 from stm32_serial import SerialOutput, target_offset
 
@@ -31,12 +31,7 @@ class ColorPipeline:
     state_name = "color"
 
     def __init__(self):
-        self.camera = CameraSession(
-            "color_camera",
-            "六色圆形物块识别（复用原有圆环摄像头）",
-            system_config.RING_CAMERA_DEVICE,
-            runtime_config.COLOR_RUNTIME,
-        )
+        self.camera = shared_camera(device=system_config.RING_CAMERA_DEVICE, name="color_camera", purpose="六色圆形物块识别（复用原有圆环摄像头）", settings=runtime_config.COLOR_RUNTIME)
         self.lab_bounds = tuple(
             openmv_lab_to_opencv_bounds(threshold)
             for threshold in runtime_config.COLOR_THRESHOLDS_LAB
@@ -169,4 +164,3 @@ class ColorPipeline:
         if self.display_view:
             self.display_view.stop()
         self.display_view = None
-        self.camera.stop()

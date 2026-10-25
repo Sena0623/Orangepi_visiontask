@@ -8,7 +8,7 @@ import detector
 import runtime_config
 import system_config
 import yolo
-from camera import CameraSession
+from camera import shared_camera
 from view import LatestFrameView
 from stm32_serial import SerialOutput, target_offset
 from image_output import encode_jpeg
@@ -18,12 +18,7 @@ class RingPipeline:
     state_name = "ring_contour_yolo"
 
     def __init__(self):
-        self.camera = CameraSession(
-            "ring_camera",
-            "圆环圆心检测与数字模型检测",
-            system_config.RING_CAMERA_DEVICE,
-            runtime_config.RING_RUNTIME,
-        )
+        self.camera = shared_camera(device=system_config.RING_CAMERA_DEVICE, name="ring_camera", purpose="圆环圆心检测与数字模型检测", settings=runtime_config.RING_RUNTIME)
         self.contour_view = None
         self.yolo_view = None
         self.yolo_model = None
@@ -36,7 +31,7 @@ class RingPipeline:
             self.camera.start()
             if not self.camera.wait_for_frame():
                 raise RuntimeError("5秒内未读到圆环摄像头第一帧")
-            self.yolo_model = yolo.Yolo(system_config.MODEL_PATH)
+            self.yolo_model = yolo.get_yolo(system_config.MODEL_PATH)
             settings = runtime_config.RING_RUNTIME
             self.contour_view = LatestFrameView(
                 "ring-contour",
@@ -143,6 +138,5 @@ class RingPipeline:
         self.contour_view = None
         self.yolo_view = None
         self.yolo_model = None
-        self.camera.stop()
         with self._raw_overlay_lock:
             self._raw_overlay_jpeg = None
