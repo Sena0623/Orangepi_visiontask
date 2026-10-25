@@ -9,6 +9,7 @@ import cv2
 import runtime_config
 import system_config
 from qt_app import create as create_qt_app
+from scanner_uart import ScannerReader
 from serial_responder import SerialWorker
 from state_machine import StateController
 from stm32_serial import close_uart
@@ -17,7 +18,7 @@ from web.vision import create_app
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("cam_demo")
 controller = StateController()
-serial_worker = SerialWorker(controller)
+serial_worker = SerialWorker(controller, scanner=ScannerReader())
 app = create_app(controller)
 
 

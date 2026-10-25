@@ -10,7 +10,7 @@ RING_CAMERA_DEVICE = (
 )
 QR_CAMERA_DEVICE = (
     "/dev/v4l/by-path/"
-    "platform-fd880000.usb-usb-0:1:1.0-video-index0"
+    "platform-fd800000.usb-usb-0:1:1.0-video-index0"
 )
 
 HOST = "0.0.0.0"
@@ -31,4 +31,7 @@ CAPTURE_PORT = 5001
 CALIBRATION_PORT = 5002
 STM32_SERIAL_PORT = os.environ.get("STM32_SERIAL_PORT", "/dev/ttyS3")
 STM32_SERIAL_BAUD = int(os.environ.get("STM32_SERIAL_BAUD", "115200"))
+# UART2-M0 扫码模块（40-pin 8/10）。需要 overlay uart2-m0 才会出现 /dev/ttyS2。
+SCANNER_SERIAL_PORT = os.environ.get("SCANNER_SERIAL_PORT", "/dev/ttyS2")
+SCANNER_SERIAL_BAUD = int(os.environ.get("SCANNER_SERIAL_BAUD", "115200"))
 

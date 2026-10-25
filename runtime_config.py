@@ -13,6 +13,7 @@ DEBUG_DEFAULT_STATE = DEFAULT_STATE  # 本地调试模式进入时使用的识�
 LONG_PRESS_SECONDS = 1.0
 LONG_PRESS_MOVE_TOLERANCE_PX = 20
 SERIAL_RESULT_TIMEOUT_S = 3.0  # request mode: wait this long for the next processed frame
+SCANNER_WINDOW_S = 2.0  # 白屏 0x02：扫码模块与二维码摄像头共用的取结果窗口
 
 # Ring algorithm and task-2 output. Coordinates are CURRENT-FRAME pixels.
 RING_DETECTOR_METHOD = "contour"  # "contour" | "hough"

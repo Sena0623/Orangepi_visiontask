@@ -21,6 +21,11 @@ ERROR_BACKOFF_S = 1.0
 ERROR_LOG_INTERVAL_S = 5.0
 
 
+def choose_scan_text(scanner_text, camera_text):
+    """白屏 0x02 的统一结果：扫码模块优先，其次摄像头，都没有则为空。"""
+    return scanner_text or camera_text or ""
+
+
 class SerialWorker(threading.Thread):
     """Single owner of the serial port for reads and writes.
 
@@ -28,17 +33,19 @@ class SerialWorker(threading.Thread):
     first newly processed result and sends exactly one reply. Older requests that are
     still pending in the same step are dropped, so replies never lag behind the newest
     request. Only the task codes passed to ``set_mode`` are answered. With
-    ``scan_display`` set, a non-empty QR reply is also kept as ``last_scan_text`` for
-    the white-screen page.
+    ``scan_display`` set, a 0x02 request runs one scan window (SCANNER_WINDOW_S): the QR
+    camera and the UART2 scanner are read together, and the reply and the white screen
+    both use choose_scan_text(scanner, camera).
     CONTINUOUS: the currently selected pipeline's results are sent whenever a
     new result is published; incoming bytes are discarded.
     MANUAL: while the path-planning obstacles are locked, the full obstacle list is
     sent every MANUAL_PLAN_SEND_INTERVAL_S; incoming bytes are discarded.
     """
 
-    def __init__(self, controller, mode=REQUEST):
+    def __init__(self, controller, mode=REQUEST, scanner=None):
         super().__init__(name="serial-worker", daemon=True)
         self.controller = controller
+        self._scanner = scanner
         self._mode = self._checked(mode)
         self._request_tasks = stm32_serial.REQUEST_TASKS
         self._scan_display = False
@@ -118,18 +125,55 @@ class SerialWorker(threading.Thread):
             self.join(timeout=2.0)
 
     def _answer(self, task):
-        result = None
         self.last_error = ""
+        if self._scan_display and task == runtime_config.STATE_QR:
+            self._answer_scan()
+            return
+        result = None
         try:
             self.controller.set_state(task)
             result = self._wait_for_new_result(self.controller.get_pipeline())
         except Exception as exc:
             self._report(exc)
         self._send(self._packet(task, result))
-        # 空结果回复 "0"，但不覆盖白屏上已有的内容；只有解出数据才更新。
-        if self._scan_display and task == runtime_config.STATE_QR and result and result["text"]:
+
+    def _answer_scan(self):
+        """白屏 0x02：在同一个窗口内读取二维码摄像头和 UART2 扫码模块。
+
+        扫码模块的最后一行优先；没有时用摄像头窗口内最后一次非空解码。回包和白屏使用同一个值。
+        两者都没有时回 "0"，白屏保持上一次内容。
+        """
+        pipeline = None
+        seen = 0
+        if self._scanner is not None:
+            self._scanner.flush()
+        try:
+            self.controller.set_state(runtime_config.STATE_QR)
+            pipeline = self.controller.get_pipeline()
+        except Exception as exc:
+            self._report(exc)
+        if pipeline is not None:
+            # 只接受窗口开始之后处理完成的新结果，避免拿到请求前的旧文本。
+            seen = pipeline.serial_result()["seq"]
+        scanner_text = camera_text = ""
+        deadline = time.monotonic() + runtime_config.SCANNER_WINDOW_S
+        while True:
+            if self._scanner is not None:
+                lines = self._scanner.poll()
+                if lines:
+                    scanner_text = lines[-1]
+            if pipeline is not None:
+                result = pipeline.serial_result()
+                if result["seq"] > seen and result["text"]:
+                    camera_text = result["text"]
+            if not self._running or time.monotonic() >= deadline:
+                break
+            time.sleep(RESULT_POLL_S)
+        text = choose_scan_text(scanner_text, camera_text)
+        self._send(stm32_serial.build_qr_packet(text))
+        if text:
             with self._scan_lock:
-                self._last_scan_text = result["text"]
+                self._last_scan_text = text
 
     def _wait_for_new_result(self, pipeline):
         if pipeline is None:

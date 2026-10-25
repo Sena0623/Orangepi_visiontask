@@ -164,6 +164,12 @@ class ScanRequestWorkerTests(unittest.TestCase):
     REQUEST_QR = b"\xaa\x55\x02\x55\xaa"
     REQUEST_RING = b"\xaa\x55\x01\x55\xaa"
 
+    def setUp(self):
+        # 白屏 0x02 会等待扫码窗口；这些用例只关心回包次数，窗口设为 0 避免等待。
+        patcher = patch.object(cfg, "SCANNER_WINDOW_S", 0.0)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def feed(self, worker, data, sent):
         with patch.object(uart, "read_available", return_value=data), patch.object(
             uart, "send_packet", side_effect=lambda packet: sent.append(packet) or packet
