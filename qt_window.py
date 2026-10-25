@@ -382,7 +382,7 @@ class QtVisionWindow(QMainWindow):
         # while a pipeline starts, and the page must keep the last decoded text.
         if self._serial_worker is None:
             return
-        text = self._serial_worker.last_scan_text
+        text = self._serial_worker.screen_text
         if text:
             self._scan_page.set_text(text)
 

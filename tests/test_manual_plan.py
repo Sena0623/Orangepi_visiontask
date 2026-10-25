@@ -105,15 +105,20 @@ class ManualPlanFrameTests(unittest.TestCase):
 
 class RequestFilterTests(unittest.TestCase):
     def test_scan_mode_answers_all_request_tasks(self):
-        buffer = bytearray(b"\xaa\x55\x01\x55\xaa" + b"\xaa\x55\x03\x55\xaa" + b"\xaa\x55\x02\x55\xaa")
+        buffer = bytearray(b"\x01\x03\x02")
         self.assertEqual(
             uart.parse_requests(buffer, uart.SCAN_REQUEST_TASKS),
             [cfg.STATE_RING, cfg.STATE_COLOR, cfg.STATE_QR],
         )
 
     def test_debug_request_mode_keeps_all_visual_requests(self):
-        buffer = bytearray(b"\xaa\x55\x01\x55\xaa" + b"\xaa\x55\x04\x55\xaa")
+        buffer = bytearray(b"\x01\x04")
         self.assertEqual(uart.parse_requests(buffer), [cfg.STATE_RING, cfg.STATE_COLOR_YOLO])
+
+    def test_unknown_bytes_are_ignored(self):
+        buffer = bytearray(b"\x05\xaa\x01\x55")
+        self.assertEqual(uart.parse_requests(buffer), [cfg.STATE_RING])
+        self.assertEqual(buffer, bytearray())
 
 
 class FakeScanPipeline:
@@ -161,8 +166,8 @@ class FakeScanController:
 class ScanRequestWorkerTests(unittest.TestCase):
     """White-screen flow: one reply per request, pipeline kept until another task is requested."""
 
-    REQUEST_QR = b"\xaa\x55\x02\x55\xaa"
-    REQUEST_RING = b"\xaa\x55\x01\x55\xaa"
+    REQUEST_QR = b"\x02"
+    REQUEST_RING = b"\x01"
 
     def setUp(self):
         # 白屏 0x02 会等待扫码窗口；这些用例只关心回包次数，窗口设为 0 避免等待。
@@ -220,13 +225,15 @@ class ScanRequestWorkerTests(unittest.TestCase):
         self.assertEqual(sent[-1], uart.build_qr_packet(""))
         self.assertEqual(worker.last_scan_text, "HELLO")
 
-    def test_visual_request_does_not_change_scan_text(self):
+    def test_visual_request_shows_its_task_code_on_scan_page(self):
         controller = FakeScanController({cfg.STATE_QR: "HELLO", cfg.STATE_RING: "ignored"})
         worker = serial_responder.SerialWorker(controller, mode=serial_responder.REQUEST)
         worker.set_mode(serial_responder.REQUEST, scan_display=True)
         sent = []
         self.feed(worker, self.REQUEST_QR, sent)
+        self.assertEqual(worker.last_scan_text, "HELLO")
         self.feed(worker, self.REQUEST_RING, sent)
+        self.assertEqual(worker.screen_text, "任务码 0x01")
         self.assertEqual(worker.last_scan_text, "HELLO")
 
     def test_debug_request_mode_never_stores_scan_text(self):

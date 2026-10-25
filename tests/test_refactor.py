@@ -323,24 +323,19 @@ class SerialTests(unittest.TestCase):
         self.assertEqual(long_packet[3], 255)
         self.assertEqual(len(long_packet), 6 + 255)
 
-    def test_parse_complete_fragmented_and_resynchronised_requests(self):
-        buffer = bytearray(b"\x00\xAA\x55\x09\x55\xAA" + b"\xAA\x55\x01\x55\xAA" + b"\xAA\x55\x03")
-        self.assertEqual(uart.parse_requests(buffer), [1])
-        self.assertEqual(bytes(buffer), b"\xAA\x55\x03")
-        buffer.extend(b"\x55\xAA")
-        self.assertEqual(uart.parse_requests(buffer), [3])
+    def test_parse_raw_request_bytes_and_ignore_others(self):
+        buffer = bytearray(b"\x00\x09\x01\xAA\x03")
+        self.assertEqual(uart.parse_requests(buffer), [1, 3])
         self.assertEqual(buffer, bytearray())
+        self.assertEqual(uart.parse_requests(bytearray(b"\x02"), (1,)), [])
 
-    def test_parse_byte_by_byte_and_keep_trailing_header_byte(self):
+    def test_each_byte_is_one_request_across_fragments(self):
         buffer = bytearray()
         tasks = []
-        for byte in b"\xAA\x55\x04\x55\xAA":
+        for byte in b"\x04\x02":
             buffer.append(byte)
             tasks += uart.parse_requests(buffer)
-        self.assertEqual(tasks, [4])
-        buffer = bytearray(b"\x01\xAA")
-        self.assertEqual(uart.parse_requests(buffer), [])
-        self.assertEqual(bytes(buffer), b"\xAA")
+        self.assertEqual(tasks, [4, 2])
 
     def test_send_retries_once_after_port_failure(self):
         bad = FakePort(fail=uart.serial.SerialException('USB unplugged'))
@@ -447,15 +442,13 @@ class SerialWorkerTests(unittest.TestCase):
         self.assertEqual(len(self.sent), 2)
         self.assertEqual(self.sent[1][:4], bytes.fromhex("aa550400"))
 
-    def test_mode_change_discards_partial_request(self):
+    def test_bytes_received_outside_request_mode_are_discarded(self):
         controller = FakeSerialController(FakeSerialPipeline(advance=False))
         worker = serial_responder.SerialWorker(controller)
-        self.incoming.extend(b"\xAA\x55\x01")
-        worker.step()
+        self.incoming.extend(b"\x01")
         worker.set_mode(serial_responder.CONTINUOUS)
         worker.step()
         worker.set_mode(serial_responder.REQUEST)
-        self.incoming.extend(b"\x55\xAA")
         worker.step()
         self.assertEqual(controller.calls, [])
         self.assertEqual(self.sent, [])
@@ -1053,6 +1046,10 @@ class FakeSerialWorker:
         self.scan_display = []
         self.last_error = ""
         self.last_scan_text = ""
+
+    @property
+    def screen_text(self):
+        return self.last_scan_text
 
     def set_mode(self, mode, request_tasks=None, scan_display=False):
         self.modes.append(mode)

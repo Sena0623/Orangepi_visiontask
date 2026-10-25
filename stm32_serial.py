@@ -91,26 +91,14 @@ def send_packet(packet):
 
 
 def parse_requests(buffer, allowed=REQUEST_TASKS):
-    """Consume complete request frames from ``buffer`` and return their task codes.
+    """Consume ``buffer`` and return the task codes it carries, in arrival order.
 
-    Only task codes in ``allowed`` are returned. Bytes that do not form a valid
-    request are skipped one at a time, so a corrupted or partial frame cannot
-    block the frames that follow it.
+    32-side requests are single raw task bytes (01/02/03/04), so every byte in ``allowed``
+    is one request. Other bytes are ignored and the buffer is emptied.
     """
-    tasks = []
-    while True:
-        start = buffer.find(FRAME_HEADER)
-        if start < 0:
-            buffer[:] = buffer[-1:] if buffer[-1:] == b"\xAA" else b""
-            return tasks
-        del buffer[:start]
-        if len(buffer) < REQUEST_LENGTH:
-            return tasks
-        if buffer[3:5] == FRAME_TAIL and buffer[2] in allowed:
-            tasks.append(buffer[2])
-            del buffer[:REQUEST_LENGTH]
-        else:
-            del buffer[0]
+    tasks = [byte for byte in buffer if byte in allowed]
+    del buffer[:]
+    return tasks
 
 
 def _clamp_int16(value):

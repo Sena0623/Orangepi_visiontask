@@ -6,11 +6,11 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 # 固定物理 USB 端口：不要改成 /dev/videoN。
 RING_CAMERA_DEVICE = (
     "/dev/v4l/by-path/"
-    "platform-xhci-hcd.3.auto-usb-0:1:1.0-video-index0"
+    "platform-xhci-hcd.0.auto-usb-0:1:1.0-video-index0"
 )
 QR_CAMERA_DEVICE = (
     "/dev/v4l/by-path/"
-    "platform-fd800000.usb-usb-0:1:1.0-video-index0"
+    "platform-xhci-hcd.3.auto-usb-0:1:1.0-video-index0"
 )
 
 HOST = "0.0.0.0"

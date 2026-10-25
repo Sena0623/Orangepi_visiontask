@@ -29,10 +29,10 @@ def choose_scan_text(scanner_text, camera_text):
 class SerialWorker(threading.Thread):
     """Single owner of the serial port for reads and writes.
 
-    REQUEST: the newest complete 32-side request switches to its task, waits for the
-    first newly processed result and sends exactly one reply. Older requests that are
-    still pending in the same step are dropped, so replies never lag behind the newest
-    request. Only the task codes passed to ``set_mode`` are answered. With
+    REQUEST: each 32-side request is one raw task byte. The newest pending request
+    switches to its task, waits for the first newly processed result and sends exactly
+    one reply. Older requests still pending in the same step are dropped, so replies
+    never lag behind the newest request. Only the task codes passed to ``set_mode`` are answered. With
     ``scan_display`` set, a 0x02 request runs one scan window (SCANNER_WINDOW_S): the QR
     camera and the UART2 scanner are read together, and the reply and the white screen
     both use choose_scan_text(scanner, camera).
@@ -51,6 +51,9 @@ class SerialWorker(threading.Thread):
         self._scan_display = False
         self._scan_lock = threading.Lock()
         self._last_scan_text = ""
+        self._scan_seq = 0
+        self._request_seq = 0
+        self._last_request_text = ""
         self._active_mode = None
         self._running = True
         self._buffer = bytearray()
@@ -74,9 +77,18 @@ class SerialWorker(threading.Thread):
         with self._scan_lock:
             return self._last_scan_text
 
+    @property
+    def screen_text(self):
+        """白屏显示的文本：扫码结果与最近一次任务请求（临时调试）中较新的一个。"""
+        with self._scan_lock:
+            if self._request_seq > self._scan_seq:
+                return self._last_request_text
+            return self._last_scan_text
+
     def clear_scan_text(self):
         with self._scan_lock:
             self._last_scan_text = ""
+            self._last_request_text = ""
 
     def set_mode(self, mode, request_tasks=None, scan_display=False):
         """Takes effect on the worker thread's next step; buffered bytes are dropped there.
@@ -113,6 +125,11 @@ class SerialWorker(threading.Thread):
             tasks = stm32_serial.parse_requests(self._buffer, self._request_tasks)
             # 只回应最新一个请求；积压的旧请求直接丢弃，避免回包越来越滞后。
             if tasks:
+                if self._scan_display:
+                    # 临时调试：白屏显示最近收到的任务码，用来确认串口请求是否到达香橙派。
+                    with self._scan_lock:
+                        self._request_seq += 1
+                        self._last_request_text = "任务码 0x%02X" % tasks[-1]
                 self._answer(tasks[-1])
         elif mode == MANUAL:
             self._publish_manual()
@@ -173,6 +190,7 @@ class SerialWorker(threading.Thread):
         self._send(stm32_serial.build_qr_packet(text))
         if text:
             with self._scan_lock:
+                self._scan_seq += 1
                 self._last_scan_text = text
 
     def _wait_for_new_result(self, pipeline):

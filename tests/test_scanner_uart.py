@@ -95,7 +95,7 @@ class FakeController:
 
 
 class ScanReplyTests(unittest.TestCase):
-    REQUEST_QR = bytes.fromhex("aa 55 02 55 aa")
+    REQUEST_QR = b"\x02"
 
     def setUp(self):
         patcher = patch.object(cfg, "SCANNER_WINDOW_S", 0.0)
