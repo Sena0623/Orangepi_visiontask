@@ -332,3 +332,13 @@ def close_shared_cameras():
             session.thread.join(timeout=2.0)
         session.thread = None
         session._release()
+
+
+def device_has_frame(device):
+    """True when the shared camera for ``device`` is running and has delivered a frame. Never blocks."""
+    with _shared_lock:
+        session = _shared_cameras.get(device)
+    if session is None:
+        return False
+    with session.lock:
+        return session.latest is not None

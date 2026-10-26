@@ -5,9 +5,11 @@ import time
 
 import serial
 
+from camera import device_has_frame
 import route_grid
 import runtime_config
 import stm32_serial
+import system_config
 
 log = logging.getLogger("serial_worker")
 
@@ -51,9 +53,12 @@ class SerialWorker(threading.Thread):
         self._scan_display = False
         self._scan_lock = threading.Lock()
         self._last_scan_text = ""
+        # 请求与扫码数据共用一个事件序号，谁后发生谁显示，避免计数不同步。
+        self._event_seq = 0
         self._scan_seq = 0
         self._request_seq = 0
         self._last_request_text = ""
+        self._task_code_shown = False
         self._active_mode = None
         self._running = True
         self._buffer = bytearray()
@@ -89,6 +94,7 @@ class SerialWorker(threading.Thread):
         with self._scan_lock:
             self._last_scan_text = ""
             self._last_request_text = ""
+            self._task_code_shown = False
 
     def set_mode(self, mode, request_tasks=None, scan_display=False):
         """Takes effect on the worker thread's next step; buffered bytes are dropped there.
@@ -126,10 +132,13 @@ class SerialWorker(threading.Thread):
             # 只回应最新一个请求；积压的旧请求直接丢弃，避免回包越来越滞后。
             if tasks:
                 if self._scan_display:
-                    # 临时调试：白屏显示最近收到的任务码，用来确认串口请求是否到达香橙派。
+                    # 临时调试：任务码只显示一次（第一次收到请求时），之后白屏只显示扫码数据。
                     with self._scan_lock:
-                        self._request_seq += 1
-                        self._last_request_text = "任务码 0x%02X" % tasks[-1]
+                        if not self._task_code_shown:
+                            self._task_code_shown = True
+                            self._event_seq += 1
+                            self._request_seq = self._event_seq
+                            self._last_request_text = "任务码 0x%02X" % tasks[-1]
                 self._answer(tasks[-1])
         elif mode == MANUAL:
             self._publish_manual()
@@ -164,11 +173,15 @@ class SerialWorker(threading.Thread):
         seen = 0
         if self._scanner is not None:
             self._scanner.flush()
-        try:
-            self.controller.set_state(runtime_config.STATE_QR)
-            pipeline = self.controller.get_pipeline()
-        except Exception as exc:
-            self._report(exc)
+        # 扫码摄像头没有画面时不启动二维码 pipeline（它会阻塞等待首帧），只用扫码模块，窗口照常结束。
+        if device_has_frame(system_config.QR_CAMERA_DEVICE):
+            try:
+                self.controller.set_state(runtime_config.STATE_QR)
+                pipeline = self.controller.get_pipeline()
+            except Exception as exc:
+                self._report(exc)
+        else:
+            self._report(RuntimeError("扫码摄像头未就绪，仅使用扫码模块"))
         if pipeline is not None:
             # 只接受窗口开始之后处理完成的新结果，避免拿到请求前的旧文本。
             seen = pipeline.serial_result()["seq"]
@@ -187,11 +200,12 @@ class SerialWorker(threading.Thread):
                 break
             time.sleep(RESULT_POLL_S)
         text = choose_scan_text(scanner_text, camera_text)
-        self._send(stm32_serial.build_qr_packet(text))
         if text:
             with self._scan_lock:
-                self._scan_seq += 1
+                self._event_seq += 1
+                self._scan_seq = self._event_seq
                 self._last_scan_text = text
+        self._send(stm32_serial.build_qr_packet(text))
 
     def _wait_for_new_result(self, pipeline):
         if pipeline is None:

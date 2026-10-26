@@ -174,6 +174,9 @@ class ScanRequestWorkerTests(unittest.TestCase):
         patcher = patch.object(cfg, "SCANNER_WINDOW_S", 0.0)
         patcher.start()
         self.addCleanup(patcher.stop)
+        camera_patch = patch.object(serial_responder, "device_has_frame", return_value=True)
+        camera_patch.start()
+        self.addCleanup(camera_patch.stop)
 
     def feed(self, worker, data, sent):
         with patch.object(uart, "read_available", return_value=data), patch.object(
@@ -225,16 +228,17 @@ class ScanRequestWorkerTests(unittest.TestCase):
         self.assertEqual(sent[-1], uart.build_qr_packet(""))
         self.assertEqual(worker.last_scan_text, "HELLO")
 
-    def test_visual_request_shows_its_task_code_on_scan_page(self):
+    def test_task_code_is_shown_only_once_then_scan_data_stays(self):
         controller = FakeScanController({cfg.STATE_QR: "HELLO", cfg.STATE_RING: "ignored"})
         worker = serial_responder.SerialWorker(controller, mode=serial_responder.REQUEST)
         worker.set_mode(serial_responder.REQUEST, scan_display=True)
         sent = []
-        self.feed(worker, self.REQUEST_QR, sent)
-        self.assertEqual(worker.last_scan_text, "HELLO")
         self.feed(worker, self.REQUEST_RING, sent)
         self.assertEqual(worker.screen_text, "任务码 0x01")
-        self.assertEqual(worker.last_scan_text, "HELLO")
+        self.feed(worker, self.REQUEST_QR, sent)
+        self.assertEqual(worker.screen_text, "HELLO")
+        self.feed(worker, self.REQUEST_RING, sent)
+        self.assertEqual(worker.screen_text, "HELLO")
 
     def test_debug_request_mode_never_stores_scan_text(self):
         controller = FakeScanController({cfg.STATE_QR: "HELLO"})
@@ -256,6 +260,28 @@ class ScanRequestWorkerTests(unittest.TestCase):
         self.assertEqual(sent, [uart.build_qr_packet("HELLO")])
         self.assertEqual(controller.started, [cfg.STATE_QR])
         self.assertEqual(worker.last_scan_text, "HELLO")
+
+
+    def test_data_after_an_empty_request_is_shown_on_screen(self):
+        controller = FakeScanController({cfg.STATE_QR: ""})
+        worker = serial_responder.SerialWorker(controller, mode=serial_responder.REQUEST)
+        worker.set_mode(serial_responder.REQUEST, scan_display=True)
+        sent = []
+        self.feed(worker, self.REQUEST_QR, sent)
+        self.assertEqual(worker.screen_text, "任务码 0x02")
+        controller.pipeline.text = "615+123+156+312"
+        self.feed(worker, self.REQUEST_QR, sent)
+        self.assertEqual(sent[-1], uart.build_qr_packet("615+123+156+312"))
+        self.assertEqual(worker.screen_text, "615+123+156+312")
+
+    def test_later_requests_do_not_show_task_code_again(self):
+        controller = FakeScanController({cfg.STATE_QR: "HELLO", cfg.STATE_RING: ""})
+        worker = serial_responder.SerialWorker(controller, mode=serial_responder.REQUEST)
+        worker.set_mode(serial_responder.REQUEST, scan_display=True)
+        sent = []
+        self.feed(worker, self.REQUEST_QR, sent)
+        self.feed(worker, self.REQUEST_RING, sent)
+        self.assertEqual(worker.screen_text, "HELLO")
 
 
 class ManualPlanWorkerTests(unittest.TestCase):

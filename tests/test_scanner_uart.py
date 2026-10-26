@@ -101,6 +101,9 @@ class ScanReplyTests(unittest.TestCase):
         patcher = patch.object(cfg, "SCANNER_WINDOW_S", 0.0)
         patcher.start()
         self.addCleanup(patcher.stop)
+        camera_patch = patch.object(serial_responder, "device_has_frame", return_value=True)
+        camera_patch.start()
+        self.addCleanup(camera_patch.stop)
 
     def request(self, worker, sent):
         with patch.object(uart, "read_available", return_value=self.REQUEST_QR), patch.object(
@@ -143,6 +146,16 @@ class ScanReplyTests(unittest.TestCase):
         self.assertEqual(sent[0], uart.build_qr_packet("A"))
         self.assertEqual(sent[1], uart.build_qr_packet(""))
         self.assertEqual(worker.last_scan_text, "A")
+
+    def test_scanner_alone_replies_when_qr_camera_has_no_frame(self):
+        controller = FakeController("HELLO")
+        worker = self.make_worker(controller, FakeScanner(during=[["615+123+156+312"]]))
+        sent = []
+        with patch.object(serial_responder, "device_has_frame", return_value=False):
+            self.request(worker, sent)
+        self.assertEqual(sent, [uart.build_qr_packet("615+123+156+312")])
+        self.assertIsNone(controller.state)
+        self.assertEqual(worker.screen_text, "615+123+156+312")
 
     def test_data_received_before_request_is_flushed(self):
         scanner = FakeScanner(stale=[["OLD"]])
