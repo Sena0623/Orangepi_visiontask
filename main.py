@@ -49,6 +49,7 @@ def preload_models():
     specs = (
         (system_config.MODEL_PATH, None, None),
         (system_config.COLOR_YOLO_MODEL_PATH, runtime_config.COLOR_YOLO_CLASS_NAMES, 128),
+        (system_config.BLACK_CYLINDER_MODEL_PATH, runtime_config.BLACK_CYLINDER_CLASS_NAMES, runtime_config.BLACK_CYLINDER_INPUT_SIZE),
     )
     for path, class_names, input_size in specs:
         try:

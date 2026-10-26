@@ -221,3 +221,8 @@ cd /home/orangepi/work/cam_demo
 
 部署和 systemd 开机自启动见 `DEPLOYMENT.md`，现场触摸操作见 `USER_MANUAL.md`，服务单元为 `deploy/cam-demo.service`。Flask 的 `/health`（含当前 QR pipeline 的 `result` 字段）、`/snapshot`、`/video_feed` 及既有状态接口继续保留，用于远程诊断，不参与本地触摸画面显示。
 
+## 十一、黑色圆柱识别（状态 0x06）
+
+- 调试页第五个按钮「黑色圆柱」切换到 `0x06`，使用二维码摄像头（`system_config.QR_CAMERA_DEVICE`）运行 `model/black_best.onnx`（单类，输入 128×128）。
+- 检出结果只显示在画面上和 `/health` 的 `pipeline.detection_count` 中，不经串口发送；`0x06` 不在请求任务列表中，32 端请求会被忽略。
+- 模型启动时预加载（`main.py` 的 `preload_models`），切换时不重复加载。

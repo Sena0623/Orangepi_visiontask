@@ -94,6 +94,7 @@ class QtVisionWindow(QMainWindow):
         (runtime_config.STATE_QR, "二维码识别", "QR"),
         (runtime_config.STATE_COLOR, "颜色识别", "Color"),
         (runtime_config.STATE_COLOR_YOLO, "颜色 YOLO", "Color YOLO"),
+        (runtime_config.STATE_BLACK_CYLINDER, "黑色圆柱", "Black Cylinder"),
     )
 
     def __init__(self, controller, parent: QWidget | None = None, mode: str = SCAN_MODE, serial_worker=None):
@@ -373,6 +374,10 @@ class QtVisionWindow(QMainWindow):
             f"运行中 · 摄像头 {camera_status.get('output_resolution', '--')} · "
             f"重连 {camera_status.get('reconnects', 0)} 次"
         )
+        if state == runtime_config.STATE_BLACK_CYLINDER:
+            self.status_label.setText(
+                self.status_label.text() + f" · 黑色圆柱 {pipeline_status.get('detection_count', 0)} 个"
+            )
         serial_error = self._serial_worker.last_error if self._serial_worker is not None else ""
         error = camera_error or view_error or serial_error or status.get("error") or ""
         self.error_label.setText(f"提示：{error}" if error else "")

@@ -223,6 +223,9 @@ class SerialWorker(threading.Thread):
         pipeline = self.controller.get_pipeline()
         if pipeline is None:
             return
+        state = self.controller.get_state()
+        if state not in stm32_serial.VISUAL_TASKS and state != runtime_config.STATE_QR:
+            return
         result = pipeline.serial_result()
         key = (pipeline, result["seq"])
         if result["seq"] == 0 or key == self._last_key:

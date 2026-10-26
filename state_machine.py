@@ -12,6 +12,7 @@ from qr_pipeline import QRPipeline
 from ring_pipeline import RingPipeline
 from color_pipeline import ColorPipeline
 from color_yolo_pipeline import ColorYoloPipeline
+from black_cylinder_pipeline import BlackCylinderPipeline
 
 log = logging.getLogger("state_machine")
 
@@ -20,12 +21,14 @@ _PIPELINE_STATES = (
     runtime_config.STATE_QR,
     runtime_config.STATE_COLOR,
     runtime_config.STATE_COLOR_YOLO,
+    runtime_config.STATE_BLACK_CYLINDER,
 )
 _STATE_NAMES = {
     runtime_config.STATE_RING: "ring",
     runtime_config.STATE_QR: "qr",
     runtime_config.STATE_COLOR: "color",
     runtime_config.STATE_COLOR_YOLO: "color_yolo",
+    runtime_config.STATE_BLACK_CYLINDER: "black_cylinder",
     runtime_config.STATE_MANUAL_PLAN: "manual_plan",
 }
 
@@ -125,6 +128,8 @@ class StateController:
             return ColorPipeline()
         if state == runtime_config.STATE_COLOR_YOLO:
             return ColorYoloPipeline()
+        if state == runtime_config.STATE_BLACK_CYLINDER:
+            return BlackCylinderPipeline()
         raise StateError("不支持的状态：0x%02X" % state)
 
     def _stop_active(self):

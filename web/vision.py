@@ -33,6 +33,9 @@ def create_app(controller):
         elif state_code == runtime_config.STATE_COLOR_YOLO:
             title = "六色物料 YOLO 识别状态"
             device = pipeline.get("camera", {}).get("device", system_config.RING_CAMERA_DEVICE)
+        elif state_code == runtime_config.STATE_BLACK_CYLINDER:
+            title = "黑色圆柱识别状态"
+            device = pipeline.get("camera", {}).get("device", system_config.QR_CAMERA_DEVICE)
         else:
             title = "未知状态"
             device = system_config.RING_CAMERA_DEVICE
@@ -59,6 +62,7 @@ def create_app(controller):
             runtime_config.STATE_QR: runtime_config.QR_RUNTIME,
             runtime_config.STATE_COLOR: runtime_config.COLOR_RUNTIME,
             runtime_config.STATE_COLOR_YOLO: runtime_config.COLOR_YOLO_RUNTIME,
+            runtime_config.STATE_BLACK_CYLINDER: runtime_config.BLACK_CYLINDER_RUNTIME,
         }[controller.get_state()]
         fps = settings["stream_fps"]
         return video_response(pipeline.main_jpeg, fps)

@@ -159,3 +159,9 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest discover -s tests -v
 - 坐标为小端 int16 像素偏移，延时为小端 uint16 毫秒。
 
 STM32 接收端需要按长度字段解析回包，并在未收到回包时允许重新发送请求。
+
+## 11. 黑色圆柱模型
+
+- 模型文件必须存在：`model/black_best.onnx`（单类，输入 128×128，输出 `1x5x336`）。
+- 摄像头使用 `system_config.QR_CAMERA_DEVICE`，该路径需要与设备上的二维码摄像头一致。
+- 该状态不经串口发送结果。

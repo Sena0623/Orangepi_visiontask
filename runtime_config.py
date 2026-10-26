@@ -129,3 +129,16 @@ CALIBRATION_MORPH_KERNEL_SIZE = (5, 5)
 CALIBRATION_MORPH_CLOSE_ITERATIONS = 2
 CALIBRATION_STABLE_HISTORY_SIZE = 12
 CALIBRATION_JPEG_QUALITY = 85
+
+# 黑色圆柱模型识别（0x06）：仅本地显示，结果不经串口发送。
+STATE_BLACK_CYLINDER = 0x06
+BLACK_CYLINDER_INPUT_SIZE = 128   # black_best.onnx 固定输入尺寸
+BLACK_CYLINDER_CLASS_NAMES = ("BLACK_CYLINDER",)
+BLACK_CYLINDER_RUNTIME = {
+    "width": 320,
+    "height": 240,
+    "capture_fps": 30,
+    "stream_fps": 30,
+    "process_fps": 4,
+    "jpeg_quality": 80,
+}
