@@ -31,7 +31,7 @@ class ColorPipeline:
     state_name = "color"
 
     def __init__(self):
-        self.camera = shared_camera(device=system_config.RING_CAMERA_DEVICE, name="color_camera", purpose="六色圆形物块识别（复用原有圆环摄像头）", settings=runtime_config.COLOR_RUNTIME)
+        self.camera = shared_camera(device=system_config.RING_CAMERA_DEVICE, name="color_camera", purpose="六色圆形物块识别（复用原有圆环摄像头）", settings=runtime_config.RING_RUNTIME)
         self.lab_bounds = tuple(
             openmv_lab_to_opencv_bounds(threshold)
             for threshold in runtime_config.COLOR_THRESHOLDS_LAB

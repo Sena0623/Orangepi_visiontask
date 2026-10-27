@@ -20,7 +20,7 @@ class BlackCylinderPipeline:
             device=system_config.QR_CAMERA_DEVICE,
             name="black_cylinder_camera",
             purpose="黑色圆柱模型识别",
-            settings=runtime_config.BLACK_CYLINDER_RUNTIME,
+            settings=runtime_config.QR_RUNTIME,
         )
         self.model = None
         self.display_view = None

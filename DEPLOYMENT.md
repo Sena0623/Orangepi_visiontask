@@ -34,7 +34,7 @@ python3 -m venv .venv
 - `system_config.py`：摄像头固定路径、模型路径、HTTP 端口、串口路径和波特率。
 - 串口使用 RK3566 UART3-M0，`/boot/orangepiEnv.txt` 的 `overlays` 需包含 `uart3-m0`（当前已启用）。
 
-默认进入扫码显示模式，由 `runtime_config.SCAN_STATE` 指定后台 pipeline（当前为 `STATE_QR (0x02)`）。调试模式进入的识别状态由 `runtime_config.DEBUG_DEFAULT_STATE` 决定，当前与 `runtime_config.DEFAULT_STATE` 相同，即 `STATE_RING (0x01)`。长按时间由 `LONG_PRESS_SECONDS` 决定，当前为 1.5 秒。
+默认进入扫码显示模式，后台固定使用二维码识别 pipeline（`STATE_QR (0x02)`）。调试模式进入的识别状态由 `runtime_config.DEBUG_DEFAULT_STATE` 决定，当前与 `runtime_config.DEFAULT_STATE` 相同，即 `STATE_RING (0x01)`。长按时间由 `LONG_PRESS_SECONDS` 决定，当前为 1.5 秒。
 
 如需覆盖串口配置：
 

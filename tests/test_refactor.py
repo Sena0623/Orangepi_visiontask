@@ -1266,8 +1266,8 @@ class StateControllerStartTests(unittest.TestCase):
         controller = StateController()
         created = []
         with patch.object(controller, "_create_pipeline", side_effect=self.factory(created)):
-            controller.start(initial_state=cfg.SCAN_STATE)
-        self.assertEqual(controller.get_state(), cfg.SCAN_STATE)
+            controller.start(initial_state=cfg.STATE_QR)
+        self.assertEqual(controller.get_state(), cfg.STATE_QR)
         self.assertEqual(len(created), 1)
         self.assertTrue(created[0].started)
         self.assertIs(controller.get_pipeline(), created[0])

@@ -65,7 +65,7 @@ canvas, detection, elapsed_ms = detector.process_hough(frame)
 
 ## 四、分辨率和坐标
 
-在对应runtime字典改 `width` 和 `height`，采集与处理共用这一份尺寸。
+在 `runtime_config.py` 的 `RING_RUNTIME` 或 `QR_RUNTIME` 中改 `width` 和 `height`。颜色、颜色 YOLO、黑色圆柱分别复用圆环、二维码摄像头，不在各自字典里配置尺寸；采集与处理共用这一份尺寸。
 
 ```python
 RING_RUNTIME = {

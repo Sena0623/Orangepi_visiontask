@@ -15,7 +15,7 @@ class ColorYoloPipeline:
     state_name = "color_yolo"
 
     def __init__(self):
-        self.camera = shared_camera(device=system_config.RING_CAMERA_DEVICE, name="color_yolo_camera", purpose="六色物料YOLO识别", settings=runtime_config.COLOR_YOLO_RUNTIME)
+        self.camera = shared_camera(device=system_config.RING_CAMERA_DEVICE, name="color_yolo_camera", purpose="六色物料YOLO识别", settings=runtime_config.RING_RUNTIME)
         self.model = None
         self.display_view = None
         self.serial_output = SerialOutput()

@@ -8,7 +8,6 @@ STATE_MANUAL_PLAN = 0x05           # 路径规划：锁定后持续发送障碍�
 MANUAL_PLAN_MAX_OBSTACLES = 16
 MANUAL_PLAN_SEND_INTERVAL_S = 0.1  # 锁定期间每 100 ms 发送一次完整障碍列表（10 次/秒）
 DEFAULT_STATE = STATE_RING
-SCAN_STATE = STATE_QR              # 本地扫码显示模式使用的后台 pipeline
 DEBUG_DEFAULT_STATE = DEFAULT_STATE  # 本地调试模式进入时使用的识别状态
 LONG_PRESS_SECONDS = 1.0
 LONG_PRESS_MOVE_TOLERANCE_PX = 20
@@ -61,18 +60,12 @@ QR_RUNTIME = {
 }
 
 COLOR_RUNTIME = {
-    "width": 320,
-    "height": 240,
-    "capture_fps": 60,
     "stream_fps": 60,
     "jpeg_quality": 80,
     "process_fps": 60,
 }
 
 COLOR_YOLO_RUNTIME = {
-    "width": 320,
-    "height": 240,
-    "capture_fps": 30,
     "stream_fps": 30,
     "process_fps": 4,
     "jpeg_quality": 80,
@@ -99,11 +92,6 @@ COLOR_AREA_THRESHOLD = 1500
 MIN_COLOR_ASPECT = 0.80
 MIN_COLOR_FILL = 0.30
 
-
-# Task-1 preserves its own pixel target, mm/px conversion and lock radius.
-TASK1_TARGET_CENTER = (154, 117)
-TASK1_MM_PER_PIXEL = 98.0 / 112.0
-TASK1_LOCK_RADIUS = 15
 
 # Standalone tools: CLI arguments override these defaults.
 CAPTURE_RUNTIME = {
@@ -135,9 +123,6 @@ STATE_BLACK_CYLINDER = 0x06
 BLACK_CYLINDER_INPUT_SIZE = 128   # black_best.onnx 固定输入尺寸
 BLACK_CYLINDER_CLASS_NAMES = ("BLACK_CYLINDER",)
 BLACK_CYLINDER_RUNTIME = {
-    "width": 320,
-    "height": 240,
-    "capture_fps": 30,
     "stream_fps": 30,
     "process_fps": 4,
     "jpeg_quality": 80,
