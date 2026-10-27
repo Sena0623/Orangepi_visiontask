@@ -13,6 +13,8 @@ Environment=DISPLAY=:0
 Environment=XAUTHORITY=/home/orangepi/.Xauthority
 Environment=QT_QPA_PLATFORM=xcb
 Environment=PYTHONUNBUFFERED=1
+TimeoutStartSec=300
+ExecStartPre=/bin/sh -c 'until xset q >/dev/null 2>&1; do sleep 1; done'
 ExecStart=/home/orangepi/work/cam_demo/.venv/bin/python /home/orangepi/work/cam_demo/main.py
 Restart=on-failure
 RestartSec=3
