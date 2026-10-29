@@ -100,9 +100,7 @@ class _RknnBackend:
     concurrent inference calls.
     """
 
-    name = "rknn"
-
-    def __init__(self, rknn_path, input_size, channels, anchors):
+    def __init__(self, rknn_path, channels, anchors):
         from rknnlite.api import RKNNLite  # imported here so the OpenCV path does not need the wheel
 
         self._channels = channels
@@ -115,9 +113,8 @@ class _RknnBackend:
         if ret != 0:
             raise RuntimeError("初始化 NPU 运行时失败 (%d): %s" % (ret, rknn_path))
         self._lock = threading.Lock()
-        self.input_size = int(input_size)
 
-    def forward(self, img, input_size):
+    def forward(self, img):
         """Return (1, C, N) float32, matching the OpenCV path. img is BGR HWC, letterboxed."""
         rgb = np.ascontiguousarray(img[..., ::-1])
         with self._lock:
@@ -129,14 +126,13 @@ class _RknnBackend:
 class _OpenCVBackend:
     """Original CPU path: cv2.dnn on the ONNX graph. Forward calls are serialised per instance."""
 
-    name = "opencv"
-
-    def __init__(self, model_path):
+    def __init__(self, model_path, input_size):
         self.net = cv2.dnn.readNetFromONNX(model_path)
+        self._input_size = int(input_size)
         self._lock = threading.Lock()
 
-    def forward(self, img, input_size):
-        blob = cv2.dnn.blobFromImage(img, 1 / 255.0, (input_size, input_size), swapRB=True)
+    def forward(self, img):
+        blob = cv2.dnn.blobFromImage(img, 1 / 255.0, (self._input_size, self._input_size), swapRB=True)
         with self._lock:
             self.net.setInput(blob)
             return self.net.forward()
@@ -166,11 +162,10 @@ class Yolo:
         channels = 4 + len(self.class_names)
         anchors = _anchor_count(self.input_size)
         if self.backend == "opencv":
-            self._backend = _OpenCVBackend(model_path)
+            self._backend = _OpenCVBackend(model_path, self.input_size)
             self.net = self._backend.net
         else:
-            self._backend = _RknnBackend(_rknn_path(model_path, runtime_config.YOLO_RKNN_QUANT),
-                                         self.input_size, channels, anchors)
+            self._backend = _RknnBackend(_rknn_path(model_path, runtime_config.YOLO_RKNN_QUANT), channels, anchors)
             self.net = None
         shape = self.warmup()
         log.info("YOLO 模型已加载: %s, 输出形状 %s", model_path, shape)
@@ -186,7 +181,7 @@ class Yolo:
 
     def _forward(self, img):
         """Return the raw (1, C, N) tensor, exactly as cv2.dnn produced it before the backend seam."""
-        return self._backend.forward(img, self.input_size)
+        return self._backend.forward(img)
 
     def letterbox(self, frame):
         h, w = frame.shape[:2]

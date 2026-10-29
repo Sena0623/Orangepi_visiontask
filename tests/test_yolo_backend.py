@@ -1,6 +1,5 @@
 """Backend seam tests for yolo.py. No NPU and no model file needed: RKNNLite is replaced by a fake."""
 import sys
-import threading
 import types
 import unittest
 from unittest.mock import patch
@@ -18,14 +17,10 @@ class FakeRKNNLite:
     init_ret = 0
 
     def __init__(self, *args, **kwargs):
-        self.loaded = None
         self.inputs = []
-        self.lock_seen = []
-        self.out_shape = None
         FakeRKNNLite.instances.append(self)
 
     def load_rknn(self, path):
-        self.loaded = path
         return FakeRKNNLite.load_ret
 
     def init_runtime(self):
@@ -92,12 +87,12 @@ class RknnBackendTests(unittest.TestCase):
 
     def test_forward_converts_bgr_to_rgb_and_returns_1cn(self):
         with install_fake_rknnlite():
-            backend = yolo._RknnBackend("/m/x.fp16.rknn", input_size=2, channels=5, anchors=3)
+            backend = yolo._RknnBackend("/m/x.fp16.rknn", channels=5, anchors=3)
             fake = FakeRKNNLite.instances[-1]
             fake.out_shape_tensor = np.arange(15, dtype=np.float32).reshape(1, 5, 3)
             img = np.zeros((2, 2, 3), np.uint8)
             img[..., 0] = 10  # blue channel in BGR
-            out = backend.forward(img, 2)
+            out = backend.forward(img)
         self.assertEqual(out.shape, (1, 5, 3))
         sent, layout = fake.inputs[0]
         self.assertEqual(layout, ["nhwc"])
@@ -108,14 +103,14 @@ class RknnBackendTests(unittest.TestCase):
         FakeRKNNLite.load_ret = -1
         with install_fake_rknnlite():
             with self.assertRaises(RuntimeError) as ctx:
-                yolo._RknnBackend("/m/missing.fp16.rknn", 320, 7, 2100)
+                yolo._RknnBackend("/m/missing.fp16.rknn", 7, 2100)
         self.assertIn("/m/missing.fp16.rknn", str(ctx.exception))
 
     def test_init_runtime_failure_raises(self):
         FakeRKNNLite.init_ret = -1
         with install_fake_rknnlite():
             with self.assertRaises(RuntimeError):
-                yolo._RknnBackend("/m/x.fp16.rknn", 320, 7, 2100)
+                yolo._RknnBackend("/m/x.fp16.rknn", 7, 2100)
 
 
 class CacheKeyTests(unittest.TestCase):
