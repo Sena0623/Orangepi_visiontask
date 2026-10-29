@@ -20,6 +20,7 @@ import time
 
 import cv2
 import numpy as np
+import runtime_config
 from system_config import MODEL_PATH
 
 log = logging.getLogger("yolo")
@@ -43,15 +44,102 @@ _model_cache = {}
 _model_cache_lock = threading.Lock()
 
 
-def get_yolo(model_path=MODEL_PATH, class_names=CLASS_NAMES, input_size=INPUT_SIZE):
-    """Return a cached Yolo for this model/config; load and warm up only on first use."""
-    key = (os.path.abspath(model_path), tuple(class_names), int(input_size))
+BACKENDS = ("opencv", "rknn")
+
+
+def _anchor_count(input_size):
+    """Total YOLO anchors for strides 8/16/32, e.g. 2100 at 320 and 336 at 128."""
+    return sum((input_size // stride) ** 2 for stride in (8, 16, 32))
+
+
+def _rknn_path(model_path, quant):
+    """model/<stem>.<quant>.rknn next to the ONNX file."""
+    return os.path.splitext(model_path)[0] + "." + quant + ".rknn"
+
+
+def get_yolo(model_path=MODEL_PATH, class_names=CLASS_NAMES, input_size=INPUT_SIZE, backend=None):
+    """Return a cached Yolo for this model/config/backend; load and warm up only on first use."""
+    backend = resolve_backend(model_path) if backend is None else backend
+    key = (os.path.abspath(model_path), tuple(class_names), int(input_size), backend)
     with _model_cache_lock:
         model = _model_cache.get(key)
         if model is None:
-            model = Yolo(model_path, class_names, input_size=input_size)
+            model = Yolo(model_path, class_names, input_size=input_size, backend=backend)
             _model_cache[key] = model
         return model
+
+
+def resolve_backend(model_path):
+    """Per-file override first, then the global switch. Unknown values raise; there is no silent fallback."""
+    name = os.path.basename(model_path)
+    backend = runtime_config.YOLO_BACKEND_OVERRIDES.get(name, runtime_config.YOLO_BACKEND)
+    if backend not in BACKENDS:
+        raise ValueError("未知的 YOLO 后端 %r（%s）；可选 %s" % (backend, name, ", ".join(BACKENDS)))
+    return backend
+
+
+def normalize_output(raw, channels, anchors):
+    """Return the (C, N) float32 tensor for either layout (1,C,N)/(C,N) or (1,N,C)/(N,C)."""
+    arr = np.asarray(raw, dtype=np.float32)
+    while arr.ndim > 2 and arr.shape[0] == 1:
+        arr = arr[0]
+    if arr.ndim != 2:
+        raise RuntimeError("模型输出维度不符合预期: %s" % (arr.shape,))
+    if arr.shape == (channels, anchors):
+        return arr
+    if arr.shape == (anchors, channels):
+        return arr.T
+    raise RuntimeError("模型输出形状不符合预期: %s (期望 C=%d, N=%d)" % (arr.shape, channels, anchors))
+
+
+class _RknnBackend:
+    """NPU path: one RKNN context per model file, run through librknnrt via rknnlite.
+
+    The context is created once and never released at runtime. Inference is serialised by
+    a per-instance lock because the RK3566 has one NPU core and a context is not safe for
+    concurrent inference calls.
+    """
+
+    name = "rknn"
+
+    def __init__(self, rknn_path, input_size, channels, anchors):
+        from rknnlite.api import RKNNLite  # imported here so the OpenCV path does not need the wheel
+
+        self._channels = channels
+        self._anchors = anchors
+        self._rknn = RKNNLite()
+        ret = self._rknn.load_rknn(rknn_path)
+        if ret != 0:
+            raise RuntimeError("加载 RKNN 模型失败 (%d): %s" % (ret, rknn_path))
+        ret = self._rknn.init_runtime()
+        if ret != 0:
+            raise RuntimeError("初始化 NPU 运行时失败 (%d): %s" % (ret, rknn_path))
+        self._lock = threading.Lock()
+        self.input_size = int(input_size)
+
+    def forward(self, img, input_size):
+        """Return (1, C, N) float32, matching the OpenCV path. img is BGR HWC, letterboxed."""
+        rgb = np.ascontiguousarray(img[..., ::-1])
+        with self._lock:
+            outputs = self._rknn.inference(inputs=[rgb[None]], data_format=["nhwc"])
+        tensor = normalize_output(outputs[0], self._channels, self._anchors)
+        return tensor[None]
+
+
+class _OpenCVBackend:
+    """Original CPU path: cv2.dnn on the ONNX graph. Forward calls are serialised per instance."""
+
+    name = "opencv"
+
+    def __init__(self, model_path):
+        self.net = cv2.dnn.readNetFromONNX(model_path)
+        self._lock = threading.Lock()
+
+    def forward(self, img, input_size):
+        blob = cv2.dnn.blobFromImage(img, 1 / 255.0, (input_size, input_size), swapRB=True)
+        with self._lock:
+            self.net.setInput(blob)
+            return self.net.forward()
 
 
 class Yolo:
@@ -60,7 +148,7 @@ class Yolo:
     def __init__(self, model_path=MODEL_PATH, class_names=CLASS_NAMES,
                  input_size=INPUT_SIZE, conf_thres=CONF_THRES,
                  iou_thres=IOU_THRES, max_det=MAX_DET, pad_value=PAD_VALUE,
-                 box_color=BOX_COLOR, upscale=UPSCALE):
+                 box_color=BOX_COLOR, upscale=UPSCALE, backend=None):
         self.model_path = model_path
         self.class_names = tuple(class_names)
         self.input_size = int(input_size)
@@ -72,23 +160,33 @@ class Yolo:
         self.upscale = int(upscale)
         if not os.path.isfile(model_path):
             raise FileNotFoundError("模型文件不存在: %s" % model_path)
-        self.net = cv2.dnn.readNetFromONNX(model_path)
+        self.backend = resolve_backend(model_path) if backend is None else backend
+        if self.backend not in BACKENDS:
+            raise ValueError("未知的 YOLO 后端 %r" % (self.backend,))
+        channels = 4 + len(self.class_names)
+        anchors = _anchor_count(self.input_size)
+        if self.backend == "opencv":
+            self._backend = _OpenCVBackend(model_path)
+            self.net = self._backend.net
+        else:
+            self._backend = _RknnBackend(_rknn_path(model_path, runtime_config.YOLO_RKNN_QUANT),
+                                         self.input_size, channels, anchors)
+            self.net = None
         shape = self.warmup()
         log.info("YOLO 模型已加载: %s, 输出形状 %s", model_path, shape)
 
     def warmup(self):
         blank = np.full((self.input_size, self.input_size, 3), self.pad_value, np.uint8)
         out = self._forward(blank)
-        expected = 4 + len(self.class_names)
-        if out.ndim != 3 or out.shape[1] != expected:
-            raise RuntimeError("模型输出形状不符合预期: %s (期望 1x%dxN)" % (out.shape, expected))
+        expected_c = 4 + len(self.class_names)
+        expected_n = _anchor_count(self.input_size)
+        if out.ndim != 3 or out.shape[1] != expected_c or out.shape[2] != expected_n:
+            raise RuntimeError("模型输出形状不符合预期: %s (期望 1x%dx%d)" % (out.shape, expected_c, expected_n))
         return out.shape
 
     def _forward(self, img):
-        blob = cv2.dnn.blobFromImage(img, 1 / 255.0,
-                                     (self.input_size, self.input_size), swapRB=True)
-        self.net.setInput(blob)
-        return self.net.forward()
+        """Return the raw (1, C, N) tensor, exactly as cv2.dnn produced it before the backend seam."""
+        return self._backend.forward(img, self.input_size)
 
     def letterbox(self, frame):
         h, w = frame.shape[:2]

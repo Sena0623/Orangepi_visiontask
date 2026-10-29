@@ -213,7 +213,8 @@ class ColorYoloPipelineTests(unittest.TestCase):
         model = yolo.Yolo(str(model_path), cfg.COLOR_YOLO_CLASS_NAMES, input_size=128)
         self.assertEqual(model.input_size, 128)
         self.assertEqual(model.class_names, cfg.COLOR_YOLO_CLASS_NAMES)
-        self.assertEqual(model.net.getUnconnectedOutLayersNames(), model.net.getUnconnectedOutLayersNames())
+        if model.backend == 'opencv':
+            self.assertIsNotNone(model.net)
         _, detections, _ = model.process(np.zeros((240, 320, 3), np.uint8))
         for x1, y1, x2, y2, confidence, class_id in detections:
             self.assertTrue(0 <= class_id < 6)
@@ -755,7 +756,7 @@ class CameraAndCalibrationTests(unittest.TestCase):
         yolo._model_cache.clear()
         loads = []
         class FakeYolo:
-            def __init__(self, path, class_names=None, input_size=None):
+            def __init__(self, path, class_names=None, input_size=None, backend=None):
                 loads.append(path)
         with patch.object(yolo, 'Yolo', FakeYolo):
             first = yolo.get_yolo('/m/ring.onnx')

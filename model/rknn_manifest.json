@@ -1,0 +1,44 @@
+[
+  {
+    "name": "best",
+    "quant": "fp16",
+    "source_onnx": "best.onnx",
+    "source_sha256": "09742765ae863b0b9f99954d2ddc9c97dd9ea6237c3192abb98fd62fc65c0b9e",
+    "output": "best.fp16.rknn",
+    "output_sha256": "9b4c4df813a23329c00f5b971dcc5af6705c5b572d578a1867d6e02f359dcd89",
+    "output_bytes": 6252853,
+    "input_size": 320,
+    "target_platform": "rk3566",
+    "toolkit": "rknn-toolkit2==2.3.2",
+    "build_log": "build_best_fp16.log",
+    "built_at_utc": "2026-10-29T07:45:43+00:00"
+  },
+  {
+    "name": "color_best128",
+    "quant": "fp16",
+    "source_onnx": "color_best128.onnx",
+    "source_sha256": "8a4afbc7f24024d9ac5599d08dc88d4d8ac3b32a21c93a4ed1438b25e3a62456",
+    "output": "color_best128.fp16.rknn",
+    "output_sha256": "e6b6478d398bffb091cc104c48f487c1185cba289a55fb0fdd2daf9faadd5279",
+    "output_bytes": 6159157,
+    "input_size": 128,
+    "target_platform": "rk3566",
+    "toolkit": "rknn-toolkit2==2.3.2",
+    "build_log": "build_color_best128_fp16.log",
+    "built_at_utc": "2026-10-29T07:51:10+00:00"
+  },
+  {
+    "name": "black_best",
+    "quant": "fp16",
+    "source_onnx": "black_best.onnx",
+    "source_sha256": "f0615b9ff029b666c5e9b12ce2fd5144fd09c61119bcefbc7c0ffd6590752e0f",
+    "output": "black_best.fp16.rknn",
+    "output_sha256": "4ac5156594faa2c488900c23f48d716e23de652fd6af82b4e806ad6c4f27913b",
+    "output_bytes": 6156916,
+    "input_size": 128,
+    "target_platform": "rk3566",
+    "toolkit": "rknn-toolkit2==2.3.2",
+    "build_log": "build_black_best_fp16.log",
+    "built_at_utc": "2026-10-29T07:54:43+00:00"
+  }
+]
