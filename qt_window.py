@@ -115,7 +115,7 @@ class QtVisionWindow(QMainWindow):
         self._long_press_timer.timeout.connect(self._on_long_press)
 
         self._timer = QTimer(self)
-        self._timer.setInterval(100)
+        self._timer.setInterval(runtime_config.DISPLAY_REFRESH_MS)
         self._timer.timeout.connect(self.refresh)
         self._timer.start()
         QApplication.instance().installEventFilter(self)

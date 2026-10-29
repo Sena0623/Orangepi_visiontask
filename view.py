@@ -4,6 +4,8 @@ import os
 import threading
 import time
 
+import cv2
+
 from image_output import encode_jpeg
 
 log = logging.getLogger("view")
@@ -50,6 +52,7 @@ class LatestFrameView(threading.Thread):
             self._last_frame_id = frame_id
             try:
                 canvas, extra, render_ms = self.render_frame(frame, captured_at_ns)
+                self._stamp_rate(canvas)
                 jpeg = encode_jpeg(canvas, self.jpeg_quality)
                 if jpeg is None:
                     raise RuntimeError("JPEG编码失败")
@@ -71,6 +74,13 @@ class LatestFrameView(threading.Thread):
                     self._last_fps_time = time.monotonic()
 
             time.sleep(max(0.0, period - (time.perf_counter() - started)))
+
+    def _stamp_rate(self, canvas):
+        """Stamp the real output rate of this view and the camera's capture rate (both measured over 2 s)."""
+        with self.lock:
+            rate = self.process_fps
+        text = "OUT %.1f FPS  CAM %.1f FPS" % (rate, self.camera.capture_fps)
+        cv2.putText(canvas, text, (6, canvas.shape[0] - 8), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 255, 255), 1, cv2.LINE_AA)
 
     def get_jpeg(self):
         with self.lock:

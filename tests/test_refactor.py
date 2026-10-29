@@ -684,7 +684,7 @@ class FrameTimestampViewTests(unittest.TestCase):
                     worker.running = False
                     return result
 
-                fake_camera = SimpleNamespace(get_frame=lambda: (7, frame, 123_456_789))
+                fake_camera = SimpleNamespace(get_frame=lambda: (7, frame, 123_456_789), capture_fps=30.0)
                 worker = LatestFrameView('timestamp-test', fake_camera, render, 20, 80)
                 with patch.object(worker, '_bind_cpu'), patch('view.time.sleep'):
                     worker.run()

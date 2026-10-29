@@ -70,8 +70,7 @@ class ColorYoloPipeline:
             })
         cv2.putText(
             canvas,
-            "det:%d ms:%.1f fps:%.1f"
-            % (len(detections), inference_ms, 1000.0 / max(inference_ms, 0.001)),
+            "det:%d ms:%.1f" % (len(detections), inference_ms),
             (8, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 1,
         )
         elapsed_ms = (time.perf_counter() - started) * 1000.0

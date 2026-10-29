@@ -237,7 +237,7 @@ class Yolo:
             tx = min(p1[0], max(0, canvas.shape[1] - tw - 4))
             cv2.rectangle(canvas, (tx, max(0, ty - th - 4)), (tx + tw + 4, ty), self.box_color, -1)
             cv2.putText(canvas, label, (tx + 2, ty - 3), cv2.FONT_HERSHEY_SIMPLEX, 0.6, LABEL_TEXT_COLOR, 2)
-        cv2.putText(canvas, "det:%d ms:%.1f fps:%.1f" % (len(dets), elapsed_ms, 1000.0 / max(elapsed_ms, 0.001)),
+        cv2.putText(canvas, "det:%d ms:%.1f" % (len(dets), elapsed_ms),
                     (8, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.6, STATUS_COLOR, 1)
         return canvas
 

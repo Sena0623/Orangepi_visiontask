@@ -11,6 +11,7 @@ DEFAULT_STATE = STATE_RING
 DEBUG_DEFAULT_STATE = DEFAULT_STATE  # 本地调试模式进入时使用的识别状态
 LONG_PRESS_SECONDS = 1.0
 LONG_PRESS_MOVE_TOLERANCE_PX = 20
+DISPLAY_REFRESH_MS = 33  # 本地屏幕刷新间隔（约 30 Hz）
 SERIAL_RESULT_TIMEOUT_S = 3.0  # request mode: wait this long for the next processed frame
 SCANNER_WINDOW_S = 2.0  # 白屏 0x02：扫码模块与二维码摄像头共用的取结果窗口
 
@@ -67,7 +68,7 @@ COLOR_RUNTIME = {
 
 COLOR_YOLO_RUNTIME = {
     "stream_fps": 30,
-    "process_fps": 4,
+    "process_fps": 30,
     "jpeg_quality": 80,
 }
 
@@ -131,6 +132,6 @@ BLACK_CYLINDER_INPUT_SIZE = 128   # black_best.onnx 固定输入尺寸
 BLACK_CYLINDER_CLASS_NAMES = ("BLACK_CYLINDER",)
 BLACK_CYLINDER_RUNTIME = {
     "stream_fps": 30,
-    "process_fps": 4,
+    "process_fps": 30,
     "jpeg_quality": 80,
 }
