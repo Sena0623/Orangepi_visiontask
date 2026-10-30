@@ -25,6 +25,10 @@ log = logging.getLogger("qt_window")
 
 SCAN_MODE = "scan"
 DEBUG_MODE = "debug"
+# 圆环状态的两种显示：轮廓四宫格（原圆环按钮）与数字 YOLO 画面（第六个按钮）。只影响显示，不影响流水线。
+RING_VIEW_CONTOUR = "contour"
+RING_VIEW_DIGIT = "digit"
+DIGIT_BUTTON_KEY = "digit"
 SCAN_FONT_MAX_PX = 320
 SCAN_FONT_MIN_PX = 24
 SCAN_TEXT_FLAGS = int(
@@ -101,7 +105,8 @@ class QtVisionWindow(QMainWindow):
         super().__init__(parent)
         self.controller = controller
         self._serial_worker = serial_worker
-        self._buttons: dict[int, QPushButton] = {}
+        self._buttons: dict[int | str, QPushButton] = {}
+        self._ring_view = RING_VIEW_CONTOUR
         self._mode = mode
         self._press_origin: QPoint | None = None
         self._press_stamp = None
@@ -115,7 +120,7 @@ class QtVisionWindow(QMainWindow):
         self._long_press_timer.timeout.connect(self._on_long_press)
 
         self._timer = QTimer(self)
-        self._timer.setInterval(100)
+        self._timer.setInterval(runtime_config.DISPLAY_REFRESH_MS)
         self._timer.timeout.connect(self.refresh)
         self._timer.start()
         QApplication.instance().installEventFilter(self)
@@ -210,6 +215,12 @@ class QtVisionWindow(QMainWindow):
             button.clicked.connect(lambda checked=False, value=state: self._on_state_clicked(value))
             self._buttons[state] = button
             buttons.addWidget(button, 1)
+        digit_button = QPushButton("数字 YOLO")
+        digit_button.setCheckable(True)
+        digit_button.setAutoExclusive(True)
+        digit_button.clicked.connect(lambda checked=False: self._on_digit_clicked())
+        self._buttons[DIGIT_BUTTON_KEY] = digit_button
+        buttons.addWidget(digit_button, 1)
         root.addLayout(buttons)
         return page
 
@@ -223,6 +234,7 @@ class QtVisionWindow(QMainWindow):
         """Show the original controls and start the default debug recognizer."""
         self._clear_scan_text()
         self._mode = DEBUG_MODE
+        self._ring_view = RING_VIEW_CONTOUR
         self._stack.setCurrentWidget(self._debug_page)
         self.select_state(runtime_config.DEBUG_DEFAULT_STATE)
         self._apply_serial_mode(self._serial_mode_for_debug())
@@ -295,8 +307,12 @@ class QtVisionWindow(QMainWindow):
         self.refresh()
 
     def _set_checked_state(self, state: int | None):
+        digit_shown = state == runtime_config.STATE_RING and self._ring_view == RING_VIEW_DIGIT
         for value, button in self._buttons.items():
-            button.setChecked(value == state)
+            if value == DIGIT_BUTTON_KEY:
+                button.setChecked(digit_shown)
+            else:
+                button.setChecked(value == state and not digit_shown)
 
     def _clear_image(self, message: str):
         self.screen.setPixmap(QPixmap())
@@ -304,6 +320,8 @@ class QtVisionWindow(QMainWindow):
 
     def _pipeline_jpeg(self, state: int, pipeline) -> bytes | None:
         if state == runtime_config.STATE_RING:
+            if self._ring_view == RING_VIEW_DIGIT:
+                return pipeline.yolo_jpeg()
             return pipeline.contour_jpeg()
         if state == runtime_config.STATE_QR:
             return pipeline.display_jpeg()
@@ -443,7 +461,16 @@ class QtVisionWindow(QMainWindow):
     def _on_state_clicked(self, state: int):
         if self._suppress_click:
             return
+        if state == runtime_config.STATE_RING:
+            self._ring_view = RING_VIEW_CONTOUR
         self.select_state(state)
+
+    def _on_digit_clicked(self):
+        """Sixth button: reuse the ring pipeline and only switch the picture to the digit YOLO view."""
+        if self._suppress_click:
+            return
+        self._ring_view = RING_VIEW_DIGIT
+        self.select_state(runtime_config.STATE_RING)
 
     def _clear_click_suppression(self):
         self._suppress_click = False

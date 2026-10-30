@@ -11,6 +11,7 @@ DEFAULT_STATE = STATE_RING
 DEBUG_DEFAULT_STATE = DEFAULT_STATE  # 本地调试模式进入时使用的识别状态
 LONG_PRESS_SECONDS = 1.0
 LONG_PRESS_MOVE_TOLERANCE_PX = 20
+DISPLAY_REFRESH_MS = 33  # 本地屏幕刷新间隔（约 30 Hz）
 SERIAL_RESULT_TIMEOUT_S = 3.0  # request mode: wait this long for the next processed frame
 SCANNER_WINDOW_S = 2.0  # 白屏 0x02：扫码模块与二维码摄像头共用的取结果窗口
 
@@ -67,7 +68,7 @@ COLOR_RUNTIME = {
 
 COLOR_YOLO_RUNTIME = {
     "stream_fps": 30,
-    "process_fps": 4,
+    "process_fps": 30,
     "jpeg_quality": 80,
 }
 
@@ -120,10 +121,17 @@ CALIBRATION_JPEG_QUALITY = 85
 
 # 黑色圆柱模型识别（0x06）：仅本地显示，结果不经串口发送。
 STATE_BLACK_CYLINDER = 0x06
+
+# YOLO 推理后端："rknn"（NPU，已部署）或 "opencv"（CPU，回退用）。
+YOLO_BACKEND = "rknn"
+# 按文件名覆盖全局后端，例如 {"black_best.onnx": "opencv"}
+YOLO_BACKEND_OVERRIDES = {}
+# RKNN 产物精度，决定加载 model/<stem>.<quant>.rknn
+YOLO_RKNN_QUANT = "fp16"
 BLACK_CYLINDER_INPUT_SIZE = 128   # black_best.onnx 固定输入尺寸
 BLACK_CYLINDER_CLASS_NAMES = ("BLACK_CYLINDER",)
 BLACK_CYLINDER_RUNTIME = {
     "stream_fps": 30,
-    "process_fps": 4,
+    "process_fps": 30,
     "jpeg_quality": 80,
 }

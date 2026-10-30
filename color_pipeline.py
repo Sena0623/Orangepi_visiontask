@@ -124,8 +124,7 @@ class ColorPipeline:
             )
         cv2.putText(
             canvas,
-            "COLOR OBJECTS: %d  PROCESS: %.1f FPS"
-            % (len(objects), runtime_config.COLOR_RUNTIME["process_fps"]),
+            "COLOR OBJECTS: %d" % len(objects),
             (6, 18), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1,
         )
         elapsed_ms = (time.perf_counter() - started) * 1000.0

@@ -213,7 +213,8 @@ class ColorYoloPipelineTests(unittest.TestCase):
         model = yolo.Yolo(str(model_path), cfg.COLOR_YOLO_CLASS_NAMES, input_size=128)
         self.assertEqual(model.input_size, 128)
         self.assertEqual(model.class_names, cfg.COLOR_YOLO_CLASS_NAMES)
-        self.assertEqual(model.net.getUnconnectedOutLayersNames(), model.net.getUnconnectedOutLayersNames())
+        if model.backend == 'opencv':
+            self.assertIsNotNone(model.net)
         _, detections, _ = model.process(np.zeros((240, 320, 3), np.uint8))
         for x1, y1, x2, y2, confidence, class_id in detections:
             self.assertTrue(0 <= class_id < 6)
@@ -321,7 +322,7 @@ class BlackCylinderTests(unittest.TestCase):
         self.addCleanup(window.close)
         window.resize(800, 480)
         window.show()
-        self.assertEqual(len(window._buttons), 5)
+        self.assertEqual(len(window._buttons), 6)
         QTest.mouseClick(window._buttons[cfg.STATE_BLACK_CYLINDER], Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(10, 10))
         self.assertIn(("set_state", cfg.STATE_BLACK_CYLINDER), controller.calls)
 
@@ -683,7 +684,7 @@ class FrameTimestampViewTests(unittest.TestCase):
                     worker.running = False
                     return result
 
-                fake_camera = SimpleNamespace(get_frame=lambda: (7, frame, 123_456_789))
+                fake_camera = SimpleNamespace(get_frame=lambda: (7, frame, 123_456_789), capture_fps=30.0)
                 worker = LatestFrameView('timestamp-test', fake_camera, render, 20, 80)
                 with patch.object(worker, '_bind_cpu'), patch('view.time.sleep'):
                     worker.run()
@@ -755,7 +756,7 @@ class CameraAndCalibrationTests(unittest.TestCase):
         yolo._model_cache.clear()
         loads = []
         class FakeYolo:
-            def __init__(self, path, class_names=None, input_size=None):
+            def __init__(self, path, class_names=None, input_size=None, backend=None):
                 loads.append(path)
         with patch.object(yolo, 'Yolo', FakeYolo):
             first = yolo.get_yolo('/m/ring.onnx')
@@ -892,7 +893,7 @@ class QtWindowTests(unittest.TestCase):
         )
         window = self.make_window(pipeline)
         self.addCleanup(window.close)
-        self.assertEqual(len(window._buttons), 5)
+        self.assertEqual(len(window._buttons), 6)
         window.show_fullscreen()
         self.assertTrue(window.isFullScreen())
         self.assertEqual(window._pipeline_jpeg(cfg.STATE_RING, pipeline), jpeg)
@@ -934,6 +935,7 @@ class FakeStateController:
             display_jpeg=lambda: jpeg,
             main_jpeg=lambda: jpeg,
             contour_jpeg=lambda: jpeg,
+            yolo_jpeg=lambda: jpeg,
             status=lambda: {"camera": {"output_resolution": [30, 20], "reconnects": 0}},
         )
 
@@ -1066,7 +1068,7 @@ class ScanModeWindowTests(unittest.TestCase):
         self.assertEqual(window._serial_worker.last_scan_text, "")
         self.assertIn(("set_state", cfg.DEBUG_DEFAULT_STATE), controller.calls)
         self.assertTrue(window._buttons[cfg.DEBUG_DEFAULT_STATE].isChecked())
-        self.assertEqual(len(window._buttons), 5)
+        self.assertEqual(len(window._buttons), 6)
 
     def test_enter_debug_failure_stays_in_debug_with_error(self):
         window, controller = self.make_window()
@@ -1092,6 +1094,40 @@ class ScanModeWindowTests(unittest.TestCase):
         QTest.mouseClick(window._buttons[cfg.STATE_COLOR], Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(10, 10))
         self.assertIn(("set_state", cfg.STATE_COLOR), controller.calls)
         self.assertTrue(window._buttons[cfg.STATE_COLOR].isChecked())
+
+    def test_digit_button_shows_yolo_view_on_the_same_ring_pipeline(self):
+        from PySide6.QtCore import QPoint
+        from PySide6.QtTest import QTest
+        window, controller = self.make_window(mode="debug", state=cfg.STATE_RING)
+        controller.pipeline.yolo_jpeg = lambda: b"digit-view"
+        pipeline_before = controller.pipeline
+        self.assertEqual(window._buttons["digit"].text(), "数字 YOLO")
+        QTest.mouseClick(window._buttons["digit"], Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(10, 10))
+        self.assertEqual(window._ring_view, "digit")
+        self.assertTrue(window._buttons["digit"].isChecked())
+        self.assertFalse(window._buttons[cfg.STATE_RING].isChecked())
+        self.assertIs(controller.pipeline, pipeline_before)
+        self.assertEqual(window._pipeline_jpeg(cfg.STATE_RING, controller.pipeline), b"digit-view")
+
+    def test_ring_button_returns_to_contour_view(self):
+        from PySide6.QtCore import QPoint
+        from PySide6.QtTest import QTest
+        window, controller = self.make_window(mode="debug", state=cfg.STATE_RING)
+        controller.pipeline.yolo_jpeg = lambda: b"digit-view"
+        QTest.mouseClick(window._buttons["digit"], Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(10, 10))
+        QTest.mouseClick(window._buttons[cfg.STATE_RING], Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(10, 10))
+        self.assertEqual(window._ring_view, "contour")
+        self.assertTrue(window._buttons[cfg.STATE_RING].isChecked())
+        self.assertFalse(window._buttons["digit"].isChecked())
+        self.assertNotEqual(window._pipeline_jpeg(cfg.STATE_RING, controller.pipeline), b"digit-view")
+
+    def test_digit_button_from_other_state_starts_ring_pipeline(self):
+        from PySide6.QtCore import QPoint
+        from PySide6.QtTest import QTest
+        window, controller = self.make_window(mode="debug", state=cfg.STATE_COLOR)
+        QTest.mouseClick(window._buttons["digit"], Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(10, 10))
+        self.assertIn(("set_state", cfg.STATE_RING), controller.calls)
+        self.assertEqual(window._ring_view, "digit")
 
     def test_short_press_does_not_toggle_mode(self):
         from PySide6.QtTest import QTest
