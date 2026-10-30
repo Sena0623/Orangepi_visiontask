@@ -7,6 +7,7 @@ import serial
 
 from camera import device_has_frame
 import route_grid
+import run_logger
 import runtime_config
 import stm32_serial
 import system_config
@@ -44,10 +45,12 @@ class SerialWorker(threading.Thread):
     sent every MANUAL_PLAN_SEND_INTERVAL_S; incoming bytes are discarded.
     """
 
-    def __init__(self, controller, mode=REQUEST, scanner=None):
+    def __init__(self, controller, mode=REQUEST, scanner=None, logger=None):
         super().__init__(name="serial-worker", daemon=True)
         self.controller = controller
         self._scanner = scanner
+        # MCU 遥测（@S/@L 行）在请求解析之前截出，按发车写入日志目录。
+        self._run_logger = logger if logger is not None else run_logger.RunLogger()
         self._mode = self._checked(mode)
         self._request_tasks = stm32_serial.REQUEST_TASKS
         self._scan_display = False
@@ -120,7 +123,9 @@ class SerialWorker(threading.Thread):
             time.sleep(POLL_INTERVAL_S)
 
     def step(self):
-        data = stm32_serial.read_available()
+        # 先截出 MCU 遥测行，剩下的字节才参与 01–04 请求解析。
+        data = self._run_logger.feed(stm32_serial.read_available())
+        self._run_logger.tick()
         mode = self._mode
         if mode != self._active_mode:
             self._active_mode = mode
@@ -131,6 +136,7 @@ class SerialWorker(threading.Thread):
             tasks = stm32_serial.parse_requests(self._buffer, self._request_tasks)
             # 只回应最新一个请求；积压的旧请求直接丢弃，避免回包越来越滞后。
             if tasks:
+                self._run_logger.event("收到查询 " + " ".join("%02X" % task for task in tasks))
                 if self._scan_display:
                     # 临时调试：任务码只显示一次（第一次收到请求时），之后白屏只显示扫码数据。
                     with self._scan_lock:
@@ -149,6 +155,7 @@ class SerialWorker(threading.Thread):
         self._running = False
         if self.is_alive():
             self.join(timeout=2.0)
+        self._run_logger.stop()
 
     def _answer(self, task):
         self.last_error = ""
@@ -161,6 +168,9 @@ class SerialWorker(threading.Thread):
             result = self._wait_for_new_result(self.controller.get_pipeline())
         except Exception as exc:
             self._report(exc)
+        self._run_logger.event(
+            "回包 0x%02X %s" % (task, "无结果" if result is None else "%d 个目标" % len(result["targets"]))
+        )
         self._send(self._packet(task, result))
 
     def _answer_scan(self):
