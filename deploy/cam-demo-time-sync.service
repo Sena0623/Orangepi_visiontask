@@ -1,0 +1,15 @@
+[Unit]
+Description=NTP time sync (chrony) before cam-demo
+Wants=network-online.target
+After=network-online.target chrony.service
+Before=cam-demo.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+TimeoutStartSec=90
+# 每秒尝试 makestep 直到 chrony 同步成功（最多 60 秒）；超时也返回 0，不阻塞相机程序启动
+ExecStart=/bin/sh -c 'for i in $(seq 60); do chronyc makestep >/dev/null 2>&1; chronyc tracking | grep -q "Leap status *: Normal" && exit 0; sleep 1; done; echo "NTP sync timeout, continue" >&2; exit 0'
+
+[Install]
+WantedBy=multi-user.target

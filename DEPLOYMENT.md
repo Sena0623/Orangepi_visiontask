@@ -58,11 +58,13 @@ DISPLAY=:0 XAUTHORITY=/home/orangepi/.Xauthority .venv/bin/python main.py
 
 ## 5. 安装开机服务
 
+开机时先由 `cam-demo-time-sync.service` 通过 chrony 进行 NTP 网络校时（最多等待 60 秒，超时不影响启动），完成后再启动 `cam-demo.service`。
+
 ```bash
 cd /home/orangepi/work/cam_demo
-sudo cp deploy/cam-demo.service /etc/systemd/system/cam-demo.service
+sudo cp deploy/cam-demo-time-sync.service deploy/cam-demo.service /etc/systemd/system/
 sudo systemctl daemon-reload
-sudo systemctl enable cam-demo.service
+sudo systemctl enable cam-demo-time-sync.service cam-demo.service
 sudo systemctl start cam-demo.service
 ```
 

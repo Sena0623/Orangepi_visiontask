@@ -2,6 +2,8 @@
 Description=Orange Pi camera vision touch terminal
 Wants=graphical.target
 After=graphical.target display-manager.service
+Wants=cam-demo-time-sync.service
+After=cam-demo-time-sync.service
 StartLimitIntervalSec=60
 StartLimitBurst=10
 
