@@ -37,3 +37,10 @@ STM32_SERIAL_BAUD = int(os.environ.get("STM32_SERIAL_BAUD", "115200"))
 SCANNER_SERIAL_PORT = os.environ.get("SCANNER_SERIAL_PORT", "/dev/ttyS2")
 SCANNER_SERIAL_BAUD = int(os.environ.get("SCANNER_SERIAL_BAUD", "115200"))
 
+# MCU 遥测日志：状态与事件经 STM32 串口回传，按发车保存到 VISION_LOG_DIR。
+VISION_LOG_DIR = os.environ.get("VISION_LOG_DIR", os.path.join(BASE_DIR, "vision_logs"))
+# 超过该秒数收不到任何 @S/@L 行，判定当前发车结束。
+RUN_SILENCE_TIMEOUT_S = float(os.environ.get("RUN_SILENCE_TIMEOUT_S", "5"))
+# 最多保留的发车目录数，超出删除最旧的。
+RUN_KEEP_COUNT = int(os.environ.get("RUN_KEEP_COUNT", "50"))
+

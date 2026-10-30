@@ -165,3 +165,36 @@ STM32 接收端需要按长度字段解析回包，并在未收到回包时允�
 - 模型文件必须存在：`model/black_best.onnx`（单类，输入 128×128，输出 `1x5x336`）。
 - 摄像头使用 `system_config.QR_CAMERA_DEVICE`，该路径需要与设备上的二维码摄像头一致。
 - 该状态不经串口发送结果。
+
+## 12. MCU 遥测日志
+
+MCU 经 USART1 以 20 Hz 发送状态行 `@S,...` 和事件行 `@L,...`（纯 ASCII），香橙派在请求解析之前截出这些行（`run_logger.py`），加上接收时间戳后按发车保存。
+
+目录结构（默认 `vision_logs/`，可用 `VISION_LOG_DIR` 修改）：
+
+```text
+vision_logs/
+  run_counter                       发车计数
+  latest -> runs/run0007_...        最新一次发车
+  runs/run0007_20261031-120000/
+    state.log                       状态行（20 Hz），格式：<香橙派时间> | @S,...
+    mcu.log                         MCU 事件行，格式：<香橙派时间> | @L,...
+    vision.log                      香橙派自身事件（收到的查询、回包摘要）
+    run.json                        开始/结束时间、结束原因、行数
+```
+
+发车边界：
+
+- MCU 发出 `@L,...,RUN,START,...`（PC9 按下）时开新一次发车；同一次上电内每次按下各自成为一次发车。
+- 超过 `RUN_SILENCE_TIMEOUT_S`（默认 5 秒）收不到任何遥测行，判定当前发车结束，`run.json` 的 `end_reason` 为 `silence`。
+- MCU 上电后第一条遥测行若没有对应的 `RUN,START`，也会先开一次发车（`armed` 为 false）；之后的 `RUN,START` 会认领这次发车。
+- 最多保留 `RUN_KEEP_COUNT` 次（默认 50），超出删除最旧的。
+
+读取：
+
+```bash
+cat vision_logs/latest/run.json
+tail -f vision_logs/latest/state.log
+grep ERR vision_logs/latest/mcu.log
+```
+
