@@ -62,6 +62,12 @@ class LineExtractor:
         passthrough = bytearray()
         lines = []
         for byte in data:
+            # MCU日志按短块发送，裸查询可插在一行中间；它们不属于ASCII日志内容。
+            if 1 <= byte <= 5:
+                passthrough.append(byte)
+                if self._line is None:
+                    self._at_line_start = True
+                continue
             if self._line is None:
                 if byte == _AT and self._at_line_start:
                     self._line = bytearray(b"@")

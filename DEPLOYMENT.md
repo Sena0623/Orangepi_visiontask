@@ -58,7 +58,7 @@ DISPLAY=:0 XAUTHORITY=/home/orangepi/.Xauthority .venv/bin/python main.py
 
 ## 5. 安装开机服务
 
-开机时先由 `cam-demo-time-sync.service` 通过 chrony 进行 NTP 网络校时（最多等待 60 秒，超时不影响启动），完成后再启动 `cam-demo.service`。
+开机时 `cam-demo-time-sync.service` 会在后台运行 `deploy/sync-time-from-router.sh`，从局域网路由器（`192.168.10.1`）的 HTTP Date 头设置系统时间，不阻塞 `cam-demo.service` 启动。路由器的 NTP 服务不可用（该网络 UDP 123 被挡，路由器未开启 NTP 服务），因此不使用 NTP。路由器 IP 变化时需要同步修改脚本中的 `ROUTER_URL`。
 
 ```bash
 cd /home/orangepi/work/cam_demo

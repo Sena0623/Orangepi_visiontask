@@ -1,5 +1,6 @@
 """Serial worker: answers 32-side task requests, streams results, or streams path-planning obstacles."""
 import logging
+import struct
 import threading
 import time
 
@@ -27,6 +28,18 @@ ERROR_LOG_INTERVAL_S = 5.0
 def choose_scan_text(scanner_text, camera_text):
     """白屏 0x02 的统一结果：扫码模块优先，其次摄像头，都没有则为空。"""
     return scanner_text or camera_text or ""
+
+
+def describe_visual_reply(task, result, packet):
+    """按已经编码的报文记录ID、像素误差和拍摄延迟，避免日志与线上值不同。"""
+    if task not in stm32_serial.VISUAL_TASKS:
+        return "回包 0x%02X bytes=%d" % (task, len(packet))
+    count = packet[3]
+    targets = [struct.unpack_from("<Bhh", packet, 4 + index * 5) for index in range(count)]
+    delay_ms = struct.unpack_from("<H", packet, 4 + count * 5)[0]
+    details = ";".join("%d:%d:%d" % item for item in targets) or "-"
+    return "回包 0x%02X %d 个目标 seq=%d delay_ms=%d targets=%s" % (
+        task, count, 0 if result is None else result["seq"], delay_ms, details)
 
 
 class SerialWorker(threading.Thread):
@@ -168,10 +181,9 @@ class SerialWorker(threading.Thread):
             result = self._wait_for_new_result(self.controller.get_pipeline())
         except Exception as exc:
             self._report(exc)
-        self._run_logger.event(
-            "回包 0x%02X %s" % (task, "无结果" if result is None else "%d 个目标" % len(result["targets"]))
-        )
-        self._send(self._packet(task, result))
+        packet = self._packet(task, result)
+        self._run_logger.event(describe_visual_reply(task, result, packet))
+        self._send(packet)
 
     def _answer_scan(self):
         """白屏 0x02：在同一个窗口内读取二维码摄像头和 UART2 扫码模块。
@@ -274,6 +286,8 @@ class SerialWorker(threading.Thread):
         try:
             stm32_serial.send_packet(packet)
         except (serial.SerialException, OSError) as exc:
+            # 失败也写入同次发车目录，不能只留在控制台的节流警告中。
+            self._run_logger.event("串口发送失败 bytes=%d error=%s" % (len(packet), exc))
             self._report(exc)
 
     def _report(self, exc):
