@@ -320,6 +320,37 @@ class ManualPlanWorkerTests(unittest.TestCase):
         self.assertEqual(self.run_steps(controller, [0.0]), [bytes.fromhex("aa55050055aa")])
 
 
+class PlanRequestTests(unittest.TestCase):
+    """0x05 request in REQUEST mode: one reply with the locked list, state unchanged."""
+
+    def setUp(self):
+        camera_patch = patch.object(serial_responder, "device_has_frame", return_value=True)
+        camera_patch.start()
+        self.addCleanup(camera_patch.stop)
+
+    def feed(self, worker, data, sent):
+        with patch.object(uart, "read_available", return_value=data), patch.object(
+            uart, "send_packet", side_effect=lambda packet: sent.append(packet) or packet
+        ):
+            worker.step()
+
+    def test_locked_obstacles_are_sent_and_state_is_kept(self):
+        controller = FakeLockedController(locked=True, obstacles=("C2-R1",), state=cfg.STATE_RING)
+        worker = serial_responder.SerialWorker(controller, mode=serial_responder.REQUEST)
+        worker.set_mode(serial_responder.REQUEST, scan_display=True)
+        sent = []
+        self.feed(worker, b"", sent)
+        self.assertEqual(sent, [bytes.fromhex("aa550501" "02" "55aa")])
+        self.assertEqual(controller.state, cfg.STATE_RING)
+
+    def test_unlocked_request_sends_nothing(self):
+        controller = FakeLockedController(locked=False, state=cfg.STATE_RING)
+        worker = serial_responder.SerialWorker(controller, mode=serial_responder.REQUEST)
+        sent = []
+        self.feed(worker, b"", sent)
+        self.assertEqual(sent, [])
+
+
 class ManualPlanStateTests(unittest.TestCase):
     def setUp(self):
         self.controller = state_machine.StateController()

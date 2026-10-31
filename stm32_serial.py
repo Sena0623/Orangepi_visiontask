@@ -22,6 +22,8 @@ REQUEST_TASKS = (
 )
 # 白屏模式（扫码显示）与调试页“等待请求”模式一样响应全部任务请求。
 SCAN_REQUEST_TASKS = REQUEST_TASKS
+# 路径规划请求 0x05：只在请求模式下回应当前锁定的障碍，不进入 REQUEST_TASKS（那里只决定识别任务）。
+PLAN_REQUEST_TASK = runtime_config.STATE_MANUAL_PLAN
 VISUAL_TASKS = (
     runtime_config.STATE_RING,
     runtime_config.STATE_COLOR,

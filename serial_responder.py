@@ -52,6 +52,8 @@ class SerialWorker(threading.Thread):
     ``scan_display`` set, a 0x02 request runs one scan window (SCANNER_WINDOW_S): the QR
     camera and the UART2 scanner are read together, and the reply and the white screen
     both use choose_scan_text(scanner, camera).
+    REQUEST also answers 0x05 (path planning) with the locked obstacle list once; the
+    state is not changed, and nothing is sent while the obstacles are unlocked.
     CONTINUOUS: the currently selected pipeline's results are sent whenever a
     new result is published; incoming bytes are discarded.
     MANUAL: while the path-planning obstacles are locked, the full obstacle list is
@@ -146,7 +148,8 @@ class SerialWorker(threading.Thread):
             self._last_key = None
         if mode == REQUEST:
             self._buffer.extend(data)
-            tasks = stm32_serial.parse_requests(self._buffer, self._request_tasks)
+            tasks = stm32_serial.parse_requests(
+                self._buffer, self._request_tasks + (stm32_serial.PLAN_REQUEST_TASK,))
             # 只回应最新一个请求；积压的旧请求直接丢弃，避免回包越来越滞后。
             if tasks:
                 self._run_logger.event("收到查询 " + " ".join("%02X" % task for task in tasks))
@@ -172,6 +175,9 @@ class SerialWorker(threading.Thread):
 
     def _answer(self, task):
         self.last_error = ""
+        if task == stm32_serial.PLAN_REQUEST_TASK:
+            self._answer_plan()
+            return
         if self._scan_display and task == runtime_config.STATE_QR:
             self._answer_scan()
             return
@@ -183,6 +189,20 @@ class SerialWorker(threading.Thread):
             self._report(exc)
         packet = self._packet(task, result)
         self._run_logger.event(describe_visual_reply(task, result, packet))
+        self._send(packet)
+
+    def _answer_plan(self):
+        """0x05 请求：不切换识别状态，只回一次当前锁定的障碍；未锁定时不回包，32 位端超时按无障碍。"""
+        status = self.controller.status()
+        if not status.get("manual_locked"):
+            return
+        cells = route_grid.wire_cells(status.get("manual_obstacles", ()))
+        try:
+            packet = stm32_serial.build_manual_plan_packet(cells)
+        except ValueError as exc:
+            self._report(exc)
+            return
+        self._run_logger.event("回包 0x05 %d 个障碍" % len(cells))
         self._send(packet)
 
     def _answer_scan(self):
