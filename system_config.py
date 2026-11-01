@@ -15,9 +15,10 @@ QR_CAMERA_DEVICE = (
 
 HOST = "0.0.0.0"
 PORT = 5000
-MODEL_PATH = os.path.join(BASE_DIR, "model", "best.onnx")
-COLOR_YOLO_MODEL_PATH = os.path.join(BASE_DIR, "model", "color_best128.onnx")
-BLACK_CYLINDER_MODEL_PATH = os.path.join(BASE_DIR, "model", "black_best.onnx")
+# RKNN models (NPU only). Produced by rknn_export/export_rknn.py in the training environment.
+MODEL_PATH = os.path.join(BASE_DIR, "model", "best.fp16.rknn")
+COLOR_YOLO_MODEL_PATH = os.path.join(BASE_DIR, "model", "color_best128.fp16.rknn")
+BLACK_CYLINDER_MODEL_PATH = os.path.join(BASE_DIR, "model", "black_best.fp16.rknn")
 
 OPENCV_THREADS = 2
 RING_YOLO_CPU = {0, 1}

@@ -89,7 +89,7 @@ RING_TARGET_CENTER_RATIO = (0.5, 0.5)
 
 在320×240为(160,120)，在640×480为(320,240)。显示标记和串口共用同一中心计算。
 面积阈值单位为像素²，半径/核大小单位为像素；这些阈值不随分辨率暗中缩放，需要时明确调参。
-YOLO仍按固定ONNX模型尺寸letterbox，但检测框映射回原帧，不限制圆环输入。
+YOLO仍按固定模型输入尺寸letterbox（NPU 上运行 `.rknn` 模型），但检测框映射回原帧，不限制圆环输入。
 
 ## 五、串口协议与工作模式
 
@@ -195,7 +195,7 @@ AA 55 05 count [cell] × count 55 AA
 
 ## 六色 YOLO 状态
 
-新增状态 `0x04`，使用独立模型 `/home/orangepi/work/cam_demo/model/color_best128.onnx`。用户需要手动上传模型；原有 `model/best.onnx` 不变。模型输入为 `128×128`，输出形状为 `(1, 10, 336)`。模型标签映射为 `0 BLACK`、`1 BLUE`、`2 GREEN`、`3 LIGHT BLUE`、`4 RED`、`5 YELLOW`，任务一编号对应 `1..6`。
+新增状态 `0x04`，使用独立模型 `model/color_best128.fp16.rknn`（NPU）。用户需要手动上传模型；原有 `model/best.fp16.rknn` 不变。模型输入为 `128×128`，输出形状为 `(1, 10, 336)`。模型标签映射为 `0 BLACK`、`1 BLUE`、`2 GREEN`、`3 LIGHT BLUE`、`4 RED`、`5 YELLOW`，任务一编号对应 `1..6`。
 
 进入状态后访问 `/color_yolo/video_feed`、`/color_yolo/snapshot`、`/color_yolo/result`。该状态的全部检测结果由串口线程输出，坐标为当前帧像素偏移（X 向右为正、Y 向上为正），不做稳定判定或中心筛选。
 
@@ -223,6 +223,6 @@ cd /home/orangepi/work/cam_demo
 
 ## 十一、黑色圆柱识别（状态 0x06）
 
-- 调试页第五个按钮「黑色圆柱」切换到 `0x06`，使用二维码摄像头（`system_config.QR_CAMERA_DEVICE`）运行 `model/black_best.onnx`（单类，输入 128×128）。
+- 调试页第五个按钮「黑色圆柱」切换到 `0x06`，使用二维码摄像头（`system_config.QR_CAMERA_DEVICE`）运行 `model/black_best.fp16.rknn`（单类，输入 128×128）。
 - 检出结果只显示在画面上和 `/health` 的 `pipeline.detection_count` 中，不经串口发送；`0x06` 不在请求任务列表中，32 端请求会被忽略。
 - 模型启动时预加载（`main.py` 的 `preload_models`），切换时不重复加载。

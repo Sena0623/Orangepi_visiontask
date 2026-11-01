@@ -205,16 +205,13 @@ class ColorYoloPipelineTests(unittest.TestCase):
         self.assertEqual(client.get('/color_yolo/result').json['detections'], [])
         controller.stop()
 
-    def test_six_class_onnx_contract_from_user_model(self):
-        model_candidates = [Path(system_config.COLOR_YOLO_MODEL_PATH), Path(r'D:/work/colormodels/colorbest128.onnx')]
-        model_path = next((path for path in model_candidates if path.is_file()), None)
-        if model_path is None:
-            self.skipTest('six-color 128 ONNX is unavailable in this workspace')
+    def test_six_class_rknn_contract_when_model_present(self):
+        model_path = Path(system_config.COLOR_YOLO_MODEL_PATH)
+        if not model_path.is_file():
+            self.skipTest('color_best128.fp16.rknn is unavailable in this workspace')
         model = yolo.Yolo(str(model_path), cfg.COLOR_YOLO_CLASS_NAMES, input_size=128)
         self.assertEqual(model.input_size, 128)
         self.assertEqual(model.class_names, cfg.COLOR_YOLO_CLASS_NAMES)
-        if model.backend == 'opencv':
-            self.assertIsNotNone(model.net)
         _, detections, _ = model.process(np.zeros((240, 320, 3), np.uint8))
         for x1, y1, x2, y2, confidence, class_id in detections:
             self.assertTrue(0 <= class_id < 6)
@@ -306,10 +303,10 @@ class BlackCylinderTests(unittest.TestCase):
         self.assertEqual(pipeline.status()["detection_count"], 1)
         json.dumps(extra)
 
-    def test_black_cylinder_onnx_contract_when_model_present(self):
+    def test_black_cylinder_rknn_contract_when_model_present(self):
         model_path = Path(system_config.BLACK_CYLINDER_MODEL_PATH)
         if not model_path.is_file():
-            self.skipTest("black_best.onnx is not deployed in this workspace")
+            self.skipTest("black_best.fp16.rknn is not deployed in this workspace")
         model = yolo.Yolo(str(model_path), cfg.BLACK_CYLINDER_CLASS_NAMES, input_size=cfg.BLACK_CYLINDER_INPUT_SIZE)
         self.assertEqual(model.warmup(), (1, 5, 336))
 
@@ -756,15 +753,15 @@ class CameraAndCalibrationTests(unittest.TestCase):
         yolo._model_cache.clear()
         loads = []
         class FakeYolo:
-            def __init__(self, path, class_names=None, input_size=None, backend=None):
+            def __init__(self, path, class_names=None, input_size=None):
                 loads.append(path)
         with patch.object(yolo, 'Yolo', FakeYolo):
-            first = yolo.get_yolo('/m/ring.onnx')
-            second = yolo.get_yolo('/m/ring.onnx')
-            other = yolo.get_yolo('/m/color.onnx', ('A',), input_size=128)
+            first = yolo.get_yolo('/m/ring.fp16.rknn')
+            second = yolo.get_yolo('/m/ring.fp16.rknn')
+            other = yolo.get_yolo('/m/color.fp16.rknn', ('A',), input_size=128)
         self.assertIs(first, second)
         self.assertIsNot(first, other)
-        self.assertEqual(loads, ['/m/ring.onnx', '/m/color.onnx'])
+        self.assertEqual(loads, ['/m/ring.fp16.rknn', '/m/color.fp16.rknn'])
         yolo._model_cache.clear()
 
     def test_camera_publishes_capture_timestamp_with_frame(self):

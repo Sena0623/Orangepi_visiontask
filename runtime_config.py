@@ -123,12 +123,8 @@ CALIBRATION_JPEG_QUALITY = 85
 STATE_BLACK_CYLINDER = 0x06
 
 # YOLO 推理后端："rknn"（NPU，已部署）或 "opencv"（CPU，回退用）。
-YOLO_BACKEND = "rknn"
-# 按文件名覆盖全局后端，例如 {"black_best.onnx": "opencv"}
-YOLO_BACKEND_OVERRIDES = {}
 # RKNN 产物精度，决定加载 model/<stem>.<quant>.rknn
-YOLO_RKNN_QUANT = "fp16"
-BLACK_CYLINDER_INPUT_SIZE = 128   # black_best.onnx 固定输入尺寸
+BLACK_CYLINDER_INPUT_SIZE = 128   # black_best.fp16.rknn 固定输入尺寸
 BLACK_CYLINDER_CLASS_NAMES = ("BLACK_CYLINDER",)
 BLACK_CYLINDER_RUNTIME = {
     "stream_fps": 30,

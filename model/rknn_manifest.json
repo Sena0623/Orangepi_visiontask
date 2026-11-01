@@ -30,15 +30,23 @@
   {
     "name": "black_best",
     "quant": "fp16",
+    "source_run": "train-25",
     "source_onnx": "black_best.onnx",
-    "source_sha256": "f0615b9ff029b666c5e9b12ce2fd5144fd09c61119bcefbc7c0ffd6590752e0f",
+    "source_onnx_sha256": "958f3df595b3b0888de0c0b3741c4e07ec0ac01a0d8fe5040979c959d223bc00",
     "output": "black_best.fp16.rknn",
-    "output_sha256": "4ac5156594faa2c488900c23f48d716e23de652fd6af82b4e806ad6c4f27913b",
+    "output_sha256": "77d4f2df16c58057df076bb5ec4637efd6e568e02d24b6211323bcc2254b68b1",
     "output_bytes": 6156916,
     "input_size": 128,
+    "num_classes": 1,
+    "class_names": [
+      "barrier"
+    ],
+    "anchors": 336,
     "target_platform": "rk3566",
     "toolkit": "rknn-toolkit2==2.3.2",
+    "cpu_fallback_layers": 14,
     "build_log": "build_black_best_fp16.log",
-    "built_at_utc": "2026-10-29T07:54:43+00:00"
+    "built_at_utc": "2026-11-01T12:52:24+00:00",
+    "note": "replaces train-24 entry; train-24 kept in git history"
   }
 ]
