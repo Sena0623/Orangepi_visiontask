@@ -5,6 +5,7 @@ MCU 以 20 Hz 发送状态行 @S 和事件行 @L（纯 ASCII，不含 0x01–0x0
 
 发车目录：vision_logs/runs/runNNNN_YYYYMMDD-HHMMSS/，内含 state.log、mcu.log、vision.log、run.json。
 vision_logs/latest 指向最新一次发车。
+调试抓拍目录：vision_logs/captures/<发车目录名>/，与发车一一对应，超出保留数量时一起清理。
 """
 import json
 import logging
@@ -30,6 +31,7 @@ STATE_FILE = "state.log"
 EVENT_FILE = "mcu.log"
 VISION_FILE = "vision.log"
 RUN_FILE = "run.json"
+CAPTURES_DIR = "captures"
 _AT = ord("@")
 _LF = ord("\n")
 _RUN_DIR_RE = re.compile(r"^run(\d+)_")
@@ -132,6 +134,12 @@ class RunLogger:
         base = self._run["dir"] if self._run else self.root
         self._queue.put(("line", base, VISION_FILE, "%s | %s" % (_stamp(self._wall()), message)))
 
+    def current_capture_dir(self):
+        """当前发车对应的抓拍目录；没有发车时返回 None。目录由抓拍线程按需创建。"""
+        if self._run is None:
+            return None
+        return os.path.join(self.root, CAPTURES_DIR, self._run["name"])
+
     def flush(self):
         """等待已入队的写入全部完成。"""
         self._queue.join()
@@ -184,6 +192,9 @@ class RunLogger:
             self._arm_run(now)
         self._point_latest(run_dir)
         self._queue.put(("prune", os.path.join(self.root, RUNS_DIR), self.keep, run_dir))
+        captures_dir = os.path.join(self.root, CAPTURES_DIR)
+        self._queue.put(("prune", captures_dir, self.keep,
+                         os.path.join(captures_dir, os.path.basename(run_dir))))
         self._save()
 
     def _arm_run(self, now):
@@ -279,7 +290,10 @@ class RunLogger:
             _, runs_dir, keep, current = item
             if keep <= 0:
                 return
-            names = sorted(name for name in os.listdir(runs_dir) if _RUN_DIR_RE.match(name))
+            try:
+                names = sorted(name for name in os.listdir(runs_dir) if _RUN_DIR_RE.match(name))
+            except OSError:
+                return  # captures/ 还没有创建过
             for name in names[:-keep]:
                 path = os.path.join(runs_dir, name)
                 if path != current:

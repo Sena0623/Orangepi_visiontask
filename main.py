@@ -10,6 +10,7 @@ import runtime_config
 import system_config
 import yolo
 from camera import close_shared_cameras, open_shared_cameras
+from capture_debug import CaptureDebugger
 from qt_app import create as create_qt_app
 from scanner_uart import ScannerReader
 from serial_responder import SerialWorker
@@ -20,7 +21,8 @@ from web.vision import create_app
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("cam_demo")
 controller = StateController()
-serial_worker = SerialWorker(controller, scanner=ScannerReader())
+capture_debugger = CaptureDebugger(controller)
+serial_worker = SerialWorker(controller, scanner=ScannerReader(), capture=capture_debugger)
 app = create_app(controller)
 
 
@@ -90,6 +92,7 @@ def main():
         return qt_app.exec()
     finally:
         serial_worker.stop()
+        capture_debugger.stop()
         controller.stop()
         close_shared_cameras()
         close_uart()

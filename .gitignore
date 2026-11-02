@@ -5,3 +5,5 @@ datasets/
 *.log
 .vscode/
 vision_logs/
+captures/
+*.zip

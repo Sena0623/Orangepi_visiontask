@@ -1,6 +1,7 @@
 """固定物理端口摄像头：只缓存最新帧，不自动换设备。"""
 import logging
 import os
+import subprocess
 import threading
 import time
 
@@ -29,6 +30,7 @@ class CameraSession:
         self.capture_height = settings.get("capture_height", self.height)
         self.resize_output = (self.capture_width, self.capture_height) != (self.width, self.height)
         self.requested_fps = settings["capture_fps"]
+        self.exposure = settings.get("exposure")
         self.calibration = calibration
         self.undistort_maps = None
         self.undistort_input_size = None
@@ -81,6 +83,7 @@ class CameraSession:
             cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
         except Exception:
             pass
+        self._apply_exposure()
 
         self.cap = cap
         self.negotiated_width = cap.get(cv2.CAP_PROP_FRAME_WIDTH)
@@ -97,6 +100,23 @@ class CameraSession:
             self.negotiated_fps,
             self.requested_fps,
         )
+
+    def _apply_exposure(self):
+        """用 v4l2-ctl 设置曝光。打开或重连设备时都会调用；失败只记日志，不影响取帧。"""
+        if not self.exposure:
+            return
+        args = ["v4l2-ctl", "-d", self.device, "-c", "exposure_auto=%d" % self.exposure["auto"]]
+        if self.exposure["auto"] == 1:
+            args += ["-c", "exposure_absolute=%d" % self.exposure["absolute"]]
+        try:
+            result = subprocess.run(args, capture_output=True, text=True, timeout=3)
+        except (OSError, subprocess.SubprocessError) as exc:
+            log.warning("[%s] 曝光设置失败：%s", self.name, exc)
+            return
+        if result.returncode != 0:
+            log.warning("[%s] 曝光设置失败：%s", self.name, (result.stderr or result.stdout).strip())
+            return
+        log.info("[%s] 曝光：%s", self.name, " ".join(args[3:]))
 
     def _release(self):
         cap = self.cap

@@ -41,6 +41,11 @@ RING_HOUGH_PARAM2 = 25
 RING_HOUGH_MIN_RADIUS = 20
 RING_HOUGH_MAX_RADIUS = 40
 
+# 摄像头曝光：auto=1 为手动（使用 absolute），auto=3 为光圈优先自动；设为 None 则不设置，保持摄像头默认。
+# absolute 单位为 100 µs，范围 1–5000（0.1–500 ms），仅手动模式生效。圆环与二维码摄像头各自设置。
+RING_EXPOSURE = {"auto": 3, "absolute": 100}
+QR_EXPOSURE = {"auto": 3, "absolute": 157}
+
 RING_RUNTIME = {
     "width": 320,
     "height": 240,
@@ -49,15 +54,17 @@ RING_RUNTIME = {
     "contour_fps": 60,  # both contour and Hough processing; key kept for API compatibility
     "yolo_fps": 60,
     "jpeg_quality": 80,
+    "exposure": RING_EXPOSURE,
 }
 
 QR_RUNTIME = {
-    "width": 320,
-    "height": 240,
+    "width": 640,
+    "height": 480,
     "capture_fps": 60,
     "stream_fps": 60,
     "decode_fps": 8,
     "jpeg_quality": 80,
+    "exposure": QR_EXPOSURE,
 }
 
 COLOR_RUNTIME = {
@@ -75,8 +82,8 @@ COLOR_YOLO_RUNTIME = {
 COLOR_YOLO_CLASS_NAMES = (
     "BLACK", "BLUE", "GREEN", "LIGHT BLUE", "RED", "YELLOW",
 )
-COLOR_YOLO_CLASS_TO_TASK1_ID = (1, 2, 3, 4, 5, 6)
-COLOR_TASK_IDS = (5, 6, 2, 3, 1, 4)  # same object IDs as COLOR_YOLO_CLASS_TO_TASK1_ID
+COLOR_YOLO_CLASS_TO_TASK1_ID = (5, 3, 4, 6, 1, 2)
+COLOR_TASK_IDS = (1, 2, 3, 4, 5, 6)  # same object IDs as COLOR_YOLO_CLASS_TO_TASK1_ID
 
 COLOR_NAMES = ("RED", "YELLOW", "BLUE", "GREEN", "BLACK", "LIGHT BLUE")
 COLOR_THRESHOLDS_LAB = (
@@ -103,6 +110,13 @@ CAPTURE_RUNTIME = {
 CAPTURE_OVERSAT_LEVEL = 250
 CAPTURE_PREVIEW_QUALITY = 80
 CAPTURE_MIN_FREE_MB = 100
+
+# 串口请求后的调试抓拍（默认关闭）：回包之后，只抓本次请求所启动 pipeline 的摄像头；未选中的不抓拍。
+CAPTURE_DEBUG_ENABLED = True
+CAPTURE_DEBUG_CAMERAS = ("ring", "qr")  # 可选 ("ring",)、("qr",)、("ring", "qr")；ring=0x01/0x03/0x04，qr=0x02/0x06
+CAPTURE_DEBUG_INTERVAL_S = 1             # 抓拍间隔（秒）
+CAPTURE_DEBUG_COUNT = 2                   # 每次串口请求抓拍的张数
+CAPTURE_DEBUG_JPEG_QUALITY = 90
 
 CALIBRATION_RUNTIME = {
     "width": 640, "height": 480, "fps": 30, "known_size_mm": 120.0,

@@ -1,5 +1,6 @@
 """Serial worker: answers 32-side task requests, streams results, or streams path-planning obstacles."""
 import logging
+import os
 import struct
 import threading
 import time
@@ -60,10 +61,12 @@ class SerialWorker(threading.Thread):
     sent every MANUAL_PLAN_SEND_INTERVAL_S; incoming bytes are discarded.
     """
 
-    def __init__(self, controller, mode=REQUEST, scanner=None, logger=None):
+    def __init__(self, controller, mode=REQUEST, scanner=None, logger=None, capture=None):
         super().__init__(name="serial-worker", daemon=True)
         self.controller = controller
         self._scanner = scanner
+        # 调试抓拍（可选）：只在回包之后调用 start(task)，不参与回包。
+        self._capture = capture
         # MCU 遥测（@S/@L 行）在请求解析之前截出，按发车写入日志目录。
         self._run_logger = logger if logger is not None else run_logger.RunLogger()
         self._mode = self._checked(mode)
@@ -162,6 +165,7 @@ class SerialWorker(threading.Thread):
                             self._request_seq = self._event_seq
                             self._last_request_text = "任务码 0x%02X" % tasks[-1]
                 self._answer(tasks[-1])
+                self._capture_after_reply(tasks[-1])
         elif mode == MANUAL:
             self._publish_manual()
         else:
@@ -204,6 +208,22 @@ class SerialWorker(threading.Thread):
             return
         self._run_logger.event("回包 0x05 %d 个障碍" % len(cells))
         self._send(packet)
+
+    def _capture_after_reply(self, task):
+        """调试抓拍在回包之后启动，不进入请求的关键路径；0x05 路径规划不抓拍。
+
+        只有开关开启且该请求对应的摄像头被选中时才查找发车目录；没有发车目录则记录警告并跳过。
+        """
+        if self._capture is None or task == stm32_serial.PLAN_REQUEST_TASK:
+            return
+        if not self._capture.wants(task):
+            return
+        capture_dir = self._run_logger.current_capture_dir()
+        if capture_dir is None:
+            log.warning("调试抓拍跳过：当前没有发车目录，请求 0x%02X", task)
+            return
+        self._run_logger.event("抓拍启动 0x%02X -> %s" % (task, os.path.basename(capture_dir)))
+        self._capture.start(task, capture_dir)
 
     def _answer_scan(self):
         """白屏 0x02：在同一个窗口内读取二维码摄像头和 UART2 扫码模块。

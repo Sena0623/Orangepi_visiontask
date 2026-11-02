@@ -172,6 +172,30 @@ class RunLoggerTests(unittest.TestCase):
             ["run0003_20261031-120000", "run0004_20261031-120000", "run0005_20261031-120000"],
         )
 
+    def test_current_capture_dir_is_the_run_folder_name(self):
+        self.assertIsNone(self.logger.current_capture_dir())
+        self.logger.feed(START)
+        self.logger.flush()
+        self.assertEqual(self.logger.current_capture_dir(),
+                         os.path.join(self.root, "captures", self.runs()[0]))
+
+    def test_current_capture_dir_is_none_after_silence(self):
+        self.logger.feed(START)
+        self.clock.now = 5.0
+        self.logger.tick()
+        self.assertIsNone(self.logger.current_capture_dir())
+
+    def test_capture_dirs_are_pruned_with_runs(self):
+        captures = os.path.join(self.root, "captures")
+        for number in range(11, 16):
+            os.makedirs(os.path.join(captures, "run%04d_20261031-120000" % number))
+        self.logger.feed(START)
+        self.logger.flush()
+        self.assertEqual(
+            sorted(os.listdir(captures)),
+            ["run0013_20261031-120000", "run0014_20261031-120000", "run0015_20261031-120000"],
+        )
+
     def test_counter_survives_restart_and_missing_counter_file(self):
         self.logger.feed(START)
         self.logger.stop()
