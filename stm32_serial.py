@@ -19,6 +19,7 @@ REQUEST_TASKS = (
     runtime_config.STATE_QR,
     runtime_config.STATE_COLOR,
     runtime_config.STATE_COLOR_YOLO,
+    runtime_config.STATE_BLACK_CYLINDER,
 )
 # 白屏模式（扫码显示）与调试页“等待请求”模式一样响应全部任务请求。
 SCAN_REQUEST_TASKS = REQUEST_TASKS
@@ -28,6 +29,7 @@ VISUAL_TASKS = (
     runtime_config.STATE_RING,
     runtime_config.STATE_COLOR,
     runtime_config.STATE_COLOR_YOLO,
+    runtime_config.STATE_BLACK_CYLINDER,
 )
 
 _serial = None
@@ -120,7 +122,7 @@ def build_targets_packet(task, targets, captured_at_ns):
     """
     task = int(task)
     if task not in VISUAL_TASKS:
-        raise ValueError("visual task must be 0x01, 0x03 or 0x04")
+        raise ValueError("visual task must be 0x01, 0x03, 0x04 or 0x06")
     items = list(targets)[:MAX_COUNT]
     packet = bytearray(FRAME_HEADER + bytes((task, len(items))))
     for item_id, x_px, y_px in items:
