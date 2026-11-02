@@ -119,18 +119,8 @@ CALIBRATION_MORPH_CLOSE_ITERATIONS = 2
 CALIBRATION_STABLE_HISTORY_SIZE = 12
 CALIBRATION_JPEG_QUALITY = 85
 
-# 黑色圆柱模型识别（0x06）：检测框底边中点换算为车体毫米后经串口回传。
+# 黑色圆柱模型识别（0x06）：仅本地显示，结果不经串口发送。
 STATE_BLACK_CYLINDER = 0x06
-# 标定矩阵 change_un_Mat：BEV→原图方向。检测点用其逆矩阵映射到 BEV（450x300）。
-BLACK_BEV_HOMOGRAPHY = (
-    (0.755649, -0.488919, -5.892861),
-    (0.010653, 0.091665, 0.170289),
-    (0.000124, -0.003057, 0.991382),
-)
-BLACK_BEV_PX_PER_CM = 2.0
-# 参考点：BEV 像素 (220, 241) 对应车体 (-13, 32) cm；x 右正，y 前正，原点为车前边界中点。
-BLACK_BEV_REF_PX = (220.0, 241.0)
-BLACK_BEV_REF_CM = (-13.0, 32.0)
 
 # YOLO 推理后端："rknn"（NPU，已部署）或 "opencv"（CPU，回退用）。
 # RKNN 产物精度，决定加载 model/<stem>.<quant>.rknn

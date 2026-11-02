@@ -288,18 +288,17 @@ class BlackCylinderTests(unittest.TestCase):
         from PySide6.QtWidgets import QApplication
         cls.qt_app = QApplication.instance() or QApplication([])
 
-    def test_render_keeps_detections_and_publishes_car_mm(self):
+    def test_render_keeps_detections_and_never_publishes_serial(self):
         pipeline = black_cylinder_pipeline.BlackCylinderPipeline()
         frame = np.zeros((240, 320, 3), np.uint8)
         det = (10.0, 20.0, 50.0, 60.0, 0.9, 0)
-        pipeline.model = SimpleNamespace(process=lambda image: (image, [det], 0.0), upscale=1)
+        pipeline.model = SimpleNamespace(process=lambda image: (image, [det], 0.0))
         _, extra, _ = pipeline._render(frame, 123)
         self.assertEqual(len(extra["detections"]), 1)
         self.assertEqual(extra["detections"][0]["label"], "BLACK_CYLINDER")
         self.assertEqual(extra["detections"][0]["box"], [10.0, 20.0, 50.0, 60.0])
-        expected = black_cylinder_pipeline.bottom_centre_to_car_mm(30.0, 60.0)
-        self.assertEqual(pipeline.serial_result()["targets"], [(1, *expected)])
-        self.assertEqual(extra["detections"][0]["car_mm"], list(expected))
+        self.assertEqual(pipeline.serial_result()["seq"], 0)
+        self.assertEqual(pipeline.serial_result()["targets"], [])
         self.assertEqual(pipeline.status()["state"], cfg.STATE_BLACK_CYLINDER)
         self.assertEqual(pipeline.status()["detection_count"], 1)
         json.dumps(extra)
@@ -340,7 +339,7 @@ class BlackCylinderTests(unittest.TestCase):
         response.close()
         controller.stop()
 
-    def test_continuous_serial_sends_black_cylinder_targets(self):
+    def test_continuous_serial_never_sends_for_black_cylinder(self):
         pipeline = FakeSerialPipeline(advance=False)
         pipeline.output.publish([(1, 0, 0)], captured_at_ns=time.monotonic_ns())
         controller = FakeSerialController(pipeline, state=cfg.STATE_BLACK_CYLINDER)
@@ -348,8 +347,7 @@ class BlackCylinderTests(unittest.TestCase):
         sent = []
         with patch.object(uart, "send_packet", side_effect=lambda packet: sent.append(packet) or packet):
             worker.step()
-        self.assertEqual(len(sent), 1)
-        self.assertEqual(sent[0][:3], bytes([0xAA, 0x55, 0x06]))
+        self.assertEqual(sent, [])
 
 
 class SerialTests(unittest.TestCase):

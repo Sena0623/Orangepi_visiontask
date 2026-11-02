@@ -25,9 +25,6 @@ img{width:100%;max-width:960px;border:2px solid #555;display:block}.status{white
 {% elif state_code == 4 %}
 <h3>六色物料 YOLO 识别画面</h3><img src="/color_yolo/video_feed">
 <div id="color-yolo-result" class="status">正在读取识别结果...</div>
-{% elif state_code == 6 %}
-<h3>黑色圆柱识别画面（车体坐标 mm，x 右正，y 前正）</h3><img src="/video_feed">
-<div id="black-cylinder-result" class="status">正在读取识别结果...</div>
 {% else %}
 <div class="status error">当前状态未启动：{{ error }}</div>
 {% endif %}
@@ -46,11 +43,6 @@ setInterval(()=>fetch('/health').then(r=>r.json()).then(x=>{
     const detections=x.pipeline.detections||[];
     const selected=x.pipeline.selected;
     colorYolo.textContent='检测数量：'+detections.length+'\n当前目标：'+(selected ? selected.color+' center='+selected.center+' conf='+selected.confidence : '未稳定');
-  }
-  const blackCylinder=document.getElementById('black-cylinder-result');
-  if(blackCylinder && x.pipeline){
-    const detections=x.pipeline.detections||[];
-    blackCylinder.textContent='检测数量：'+detections.length+detections.map((d,i)=>'\nID'+(i+1)+'  x='+d.car_mm[0]+' mm  y='+d.car_mm[1]+' mm  conf='+d.confidence).join('');
   }
 }).catch(()=>{}),500);
 </script></body></html>
