@@ -112,7 +112,7 @@ CAPTURE_PREVIEW_QUALITY = 80
 CAPTURE_MIN_FREE_MB = 100
 
 # 串口请求后的调试抓拍（默认关闭）：回包之后，只抓本次请求所启动 pipeline 的摄像头；未选中的不抓拍。
-CAPTURE_DEBUG_ENABLED = True
+CAPTURE_DEBUG_ENABLED = False
 CAPTURE_DEBUG_CAMERAS = ("ring", "qr")  # 可选 ("ring",)、("qr",)、("ring", "qr")；ring=0x01/0x03/0x04，qr=0x02/0x06
 CAPTURE_DEBUG_INTERVAL_S = 1             # 抓拍间隔（秒）
 CAPTURE_DEBUG_COUNT = 2                   # 每次串口请求抓拍的张数
@@ -138,6 +138,7 @@ STATE_BLACK_CYLINDER = 0x06
 
 # YOLO 推理后端："rknn"（NPU，已部署）或 "opencv"（CPU，回退用）。
 # RKNN 产物精度，决定加载 model/<stem>.<quant>.rknn
+DIGIT_INPUT_SIZE = 128            # best.fp16.rknn 固定输入尺寸（train.py imgsz=128）
 BLACK_CYLINDER_INPUT_SIZE = 128   # black_best.fp16.rknn 固定输入尺寸
 BLACK_CYLINDER_CLASS_NAMES = ("BLACK_CYLINDER",)
 BLACK_CYLINDER_RUNTIME = {

@@ -231,7 +231,8 @@ def main():
     else:
         frame = synthetic_frame()
 
-    model = Yolo()
+    import runtime_config
+    model = Yolo(input_size=runtime_config.DIGIT_INPUT_SIZE)
     canvas, dets, _ = model.process(frame)
     h, w = frame.shape[:2]
     assert canvas.shape == (h * UPSCALE, w * UPSCALE, 3), canvas.shape

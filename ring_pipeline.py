@@ -31,7 +31,7 @@ class RingPipeline:
             self.camera.start()
             if not self.camera.wait_for_frame():
                 raise RuntimeError("5秒内未读到圆环摄像头第一帧")
-            self.yolo_model = yolo.get_yolo(system_config.MODEL_PATH)
+            self.yolo_model = yolo.get_yolo(system_config.MODEL_PATH, input_size=runtime_config.DIGIT_INPUT_SIZE)
             settings = runtime_config.RING_RUNTIME
             self.contour_view = LatestFrameView(
                 "ring-contour",

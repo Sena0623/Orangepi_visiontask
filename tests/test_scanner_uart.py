@@ -166,5 +166,67 @@ class ScanReplyTests(unittest.TestCase):
         self.assertEqual(worker.last_scan_text, "HELLO")
 
 
+class CountingScanner(FakeScanner):
+    def __init__(self, batches):
+        super().__init__(during=batches)
+        self.polls = 0
+
+    def poll(self):
+        self.polls += 1
+        return super().poll()
+
+
+class EarlyReplyTests(unittest.TestCase):
+    """SCANNER_WINDOW_S is the upper bound: a reply goes out as soon as text arrives."""
+
+    REQUEST_QR = b""
+
+    def setUp(self):
+        window_patch = patch.object(cfg, "SCANNER_WINDOW_S", 2.0)
+        window_patch.start()
+        self.addCleanup(window_patch.stop)
+        camera_patch = patch.object(serial_responder, "device_has_frame", return_value=True)
+        camera_patch.start()
+        self.addCleanup(camera_patch.stop)
+
+    def make_worker(self, controller, scanner):
+        worker = serial_responder.SerialWorker(controller, mode=serial_responder.REQUEST, scanner=scanner)
+        worker.set_mode(serial_responder.REQUEST, scan_display=True)
+        return worker
+
+    def test_scanner_text_replies_before_window_deadline(self):
+        scanner = CountingScanner([[], [], ["615+123+156+312"], ["LATER"]])
+        worker = self.make_worker(FakeController(""), scanner)
+        sent = []
+        with patch.object(uart, "read_available", return_value=self.REQUEST_QR), patch.object(
+            uart, "send_packet", side_effect=lambda packet: sent.append(packet) or packet
+        ):
+            worker.step()
+        self.assertEqual(sent, [uart.build_qr_packet("615+123+156+312")])
+        self.assertEqual(scanner.polls, 3)
+
+    def test_camera_text_replies_before_window_deadline(self):
+        scanner = CountingScanner([])
+        worker = self.make_worker(FakeController("HELLO"), scanner)
+        sent = []
+        with patch.object(uart, "read_available", return_value=self.REQUEST_QR), patch.object(
+            uart, "send_packet", side_effect=lambda packet: sent.append(packet) or packet
+        ):
+            worker.step()
+        self.assertEqual(sent, [uart.build_qr_packet("HELLO")])
+        self.assertEqual(scanner.polls, 1)
+
+    def test_requests_queued_during_reply_do_not_open_a_second_window(self):
+        reads = iter([self.REQUEST_QR, b"", b""])
+        worker = self.make_worker(FakeController("HELLO"), FakeScanner())
+        sent = []
+        with patch.object(uart, "read_available", side_effect=lambda: next(reads)), patch.object(
+            uart, "send_packet", side_effect=lambda packet: sent.append(packet) or packet
+        ):
+            worker.step()
+            worker.step()
+        self.assertEqual(sent, [uart.build_qr_packet("HELLO")])
+
+
 if __name__ == "__main__":
     unittest.main()

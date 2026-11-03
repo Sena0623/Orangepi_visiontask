@@ -49,7 +49,7 @@ def _run_http(host, port):
 def preload_models():
     """Load and warm up each YOLO model once; a failure only logs and the state loads it later."""
     specs = (
-        (system_config.MODEL_PATH, None, None),
+        (system_config.MODEL_PATH, yolo.CLASS_NAMES, runtime_config.DIGIT_INPUT_SIZE),
         (system_config.COLOR_YOLO_MODEL_PATH, runtime_config.COLOR_YOLO_CLASS_NAMES, 128),
         (system_config.BLACK_CYLINDER_MODEL_PATH, runtime_config.BLACK_CYLINDER_CLASS_NAMES, runtime_config.BLACK_CYLINDER_INPUT_SIZE),
     )

@@ -226,11 +226,12 @@ class SerialWorker(threading.Thread):
         self._capture.start(task, capture_dir)
 
     def _answer_scan(self):
-        """白屏 0x02：在同一个窗口内读取二维码摄像头和 UART2 扫码模块。
+        """白屏 0x02：读取二维码摄像头和 UART2 扫码模块，SCANNER_WINDOW_S 只是等待上限。
 
-        扫码模块的最后一行优先；没有时用摄像头窗口内最后一次非空解码。回包和白屏使用同一个值。
-        两者都没有时回 "0"，白屏保持上一次内容。
+        拿到任一来源的新文本就立即回包，不等窗口结束。扫码模块的文本优先；两者都没有时回 "0"，
+        白屏保持上一次内容。回包后丢弃窗口期间积压的 0x02，避免它们再开一个窗口。
         """
+        started = time.monotonic()
         pipeline = None
         seen = 0
         if self._scanner is not None:
@@ -248,7 +249,7 @@ class SerialWorker(threading.Thread):
             # 只接受窗口开始之后处理完成的新结果，避免拿到请求前的旧文本。
             seen = pipeline.serial_result()["seq"]
         scanner_text = camera_text = ""
-        deadline = time.monotonic() + runtime_config.SCANNER_WINDOW_S
+        deadline = started + runtime_config.SCANNER_WINDOW_S
         while True:
             if self._scanner is not None:
                 lines = self._scanner.poll()
@@ -258,7 +259,7 @@ class SerialWorker(threading.Thread):
                 result = pipeline.serial_result()
                 if result["seq"] > seen and result["text"]:
                     camera_text = result["text"]
-            if not self._running or time.monotonic() >= deadline:
+            if scanner_text or camera_text or not self._running or time.monotonic() >= deadline:
                 break
             time.sleep(RESULT_POLL_S)
         text = choose_scan_text(scanner_text, camera_text)
@@ -268,6 +269,19 @@ class SerialWorker(threading.Thread):
                 self._scan_seq = self._event_seq
                 self._last_scan_text = text
         self._send(stm32_serial.build_qr_packet(text))
+        source = "scanner" if scanner_text else "camera" if camera_text else "none"
+        self._run_logger.event("回包 0x02 来源=%s 耗时=%dms" % (source, round((time.monotonic() - started) * 1000)))
+        self._drop_backlog()
+
+    def _drop_backlog(self):
+        """丢弃此刻已到达的请求字节。它们早于刚发出的回包；MCU 仍未收到有效结果时会 300 ms 后重发。
+
+        只消耗当前缓冲，之后到达的请求照常处理；遥测行仍交给 run_logger。
+        """
+        try:
+            self._run_logger.feed(stm32_serial.read_available())
+        except (serial.SerialException, OSError) as exc:
+            self._report(exc)
 
     def _wait_for_new_result(self, pipeline):
         if pipeline is None:
