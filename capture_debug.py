@@ -2,6 +2,7 @@
 
 只抓本次请求所启动 pipeline 使用的摄像头；未被选中的摄像头不抓拍。每次请求在发车目录下建一个
 按类别分文件夹（圆环 / 物料 / 二维码），类别下分 raw/（摄像头原始帧）与 result/（识别叠加图）两个文件夹，文件名相同的两张同一时刻保存。
+圆环请求的 result/ 下再分为“圆环”和“数字模型”，分别保存两路识别结果。
 抓拍只读取已有的最新帧和已渲染好的叠加图，不新开设备，也不额外渲染。回包在抓拍开始前已经发出，
 抓拍在独立的 daemon 线程里按间隔写盘，不占用串口线程，也不持有状态机的锁。pipeline 被切换后，
 本轮抓拍立即停止。
@@ -24,14 +25,15 @@ CAMERAS = {
     "qr": (system_config.QR_CAMERA_DEVICE, "qr_camera", "二维码识别", runtime_config.QR_RUNTIME),
 }
 
-# 请求码 -> (摄像头名, pipeline 上提供识别叠加图的方法, 类别文件夹)。与各 pipeline 的 shared_camera 和显示视图一致。
+# 请求码 -> (摄像头名, 结果图配置, 类别文件夹)。结果图配置为 (目录名, pipeline 方法)；
+# 单结果任务使用 None 目录名，保持原有 result/ 目录结构。
 # 类别按请求的任务划分：圆环摄像头同时服务圆环与物料，所以不能只按摄像头分。
 TASKS = {
-    runtime_config.STATE_RING: ("ring", "contour_jpeg", "圆环"),
-    runtime_config.STATE_COLOR: ("ring", "main_jpeg", "物料"),
-    runtime_config.STATE_COLOR_YOLO: ("ring", "main_jpeg", "物料"),
-    runtime_config.STATE_QR: ("qr", "display_jpeg", "二维码"),
-    runtime_config.STATE_BLACK_CYLINDER: ("qr", "main_jpeg", "物料"),
+    runtime_config.STATE_RING: ("ring", (("圆环", "contour_jpeg"), ("数字模型", "yolo_jpeg")), "圆环"),
+    runtime_config.STATE_COLOR: ("ring", ((None, "main_jpeg"),), "物料"),
+    runtime_config.STATE_COLOR_YOLO: ("ring", ((None, "main_jpeg"),), "物料"),
+    runtime_config.STATE_QR: ("qr", ((None, "display_jpeg"),), "二维码"),
+    runtime_config.STATE_BLACK_CYLINDER: ("qr", ((None, "main_jpeg"),), "物料"),
 }
 
 
@@ -77,13 +79,16 @@ class CaptureDebugger:
                 self._cancel = None
 
     def _run(self, task, stamp, capture_dir, pipeline, cancel):
-        name, method, category = TASKS[task]
+        name, result_specs, category = TASKS[task]
         category_dir = os.path.join(capture_dir, category)
         raw_dir = os.path.join(category_dir, "raw")
         result_dir = os.path.join(category_dir, "result")
         try:
             os.makedirs(raw_dir, exist_ok=True)
             os.makedirs(result_dir, exist_ok=True)
+            for result_name, _ in result_specs:
+                if result_name is not None:
+                    os.makedirs(os.path.join(result_dir, result_name), exist_ok=True)
         except OSError as exc:
             log.warning("抓拍目录创建失败 %s：%s", category_dir, exc)
             return
@@ -101,10 +106,10 @@ class CaptureDebugger:
                 log.info("[capture-debug] pipeline 已切换，停止抓拍（已保存 %d 张）", index)
                 break
             fname = "%s_0x%02X_%02d.jpg" % (stamp, task, index + 1)
-            self._save(raw_dir, result_dir, fname, index, name, session, pipeline, method)
+            self._save(raw_dir, result_dir, fname, index, name, session, pipeline, result_specs)
 
     @staticmethod
-    def _save(raw_dir, result_dir, fname, index, name, session, pipeline, method):
+    def _save(raw_dir, result_dir, fname, index, name, session, pipeline, result_specs):
         _, frame, _ = session.get_frame()
         if frame is None:
             log.warning("[capture-debug] %s 暂无画面，跳过第 %d 张", name, index + 1)
@@ -114,15 +119,28 @@ class CaptureDebugger:
             log.warning("[capture-debug] %s 第 %d 张原图编码失败", name, index + 1)
             return
         _write(os.path.join(raw_dir, fname), raw)
-        try:
-            result = getattr(pipeline, method)()
-        except Exception as exc:  # 叠加图出错不能影响原图，也不能影响主流程
-            log.warning("[capture-debug] %s 第 %d 张识别叠加图获取失败：%s", name, index + 1, exc)
-            result = None
-        if result is None:
+        saved_result = False
+        for result_name, method in result_specs:
+            try:
+                result = getattr(pipeline, method)()
+            except Exception as exc:  # 叠加图出错不能影响原图，也不能影响主流程
+                log.warning(
+                    "[capture-debug] %s 第 %d 张%s识别叠加图获取失败：%s",
+                    name, index + 1, result_name or "", exc,
+                )
+                continue
+            if result is None:
+                log.warning(
+                    "[capture-debug] %s 第 %d 张%s没有识别叠加图，只保存原图",
+                    name, index + 1, result_name or "",
+                )
+                continue
+            output_dir = result_dir if result_name is None else os.path.join(result_dir, result_name)
+            os.makedirs(output_dir, exist_ok=True)
+            _write(os.path.join(output_dir, fname), result)
+            saved_result = True
+        if not saved_result:
             log.warning("[capture-debug] %s 第 %d 张没有识别叠加图，只保存原图", name, index + 1)
-            return
-        _write(os.path.join(result_dir, fname), result)
 
 
 def _write(path, data):

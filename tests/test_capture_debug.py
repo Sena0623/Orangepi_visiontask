@@ -46,6 +46,9 @@ class FakePipeline:
     def contour_jpeg(self):
         return self._jpeg()
 
+    def yolo_jpeg(self):
+        return self._jpeg()
+
     def display_jpeg(self):
         return self._jpeg()
 
@@ -104,11 +107,17 @@ class CaptureDebugTests(unittest.TestCase):
     def _categories(self):
         return sorted(os.listdir(self.out))
 
-    def _names(self, category, kind):
-        return sorted(os.listdir(os.path.join(self.out, category, kind)))
+    def _names(self, category, kind, subdir=None):
+        path = os.path.join(self.out, category, kind)
+        if subdir is not None:
+            path = os.path.join(path, subdir)
+        return sorted(os.listdir(path))
 
-    def _read(self, category, kind, name):
-        with open(os.path.join(self.out, category, kind, name), "rb") as handle:
+    def _read(self, category, kind, name, subdir=None):
+        path = os.path.join(self.out, category, kind)
+        if subdir is not None:
+            path = os.path.join(path, subdir)
+        with open(os.path.join(path, name), "rb") as handle:
             return handle.read()
 
     def test_disabled_writes_nothing(self):
@@ -122,15 +131,18 @@ class CaptureDebugTests(unittest.TestCase):
         self.assertEqual(self._categories(), ["圆环"])
         raw = self._names("圆环", "raw")
         self.assertEqual(len(raw), 3)
-        self.assertEqual(raw, self._names("圆环", "result"))
+        self.assertEqual(raw, self._names("圆环", "result", "圆环"))
+        self.assertEqual(raw, self._names("圆环", "result", "数字模型"))
         self.assertTrue(all("_0x01_" in name for name in raw), raw)
-        self.assertEqual(self._read("圆环", "result", raw[0]), b"\xff\xd8ring")
+        self.assertEqual(self._read("圆环", "result", raw[0], "圆环"), b"\xff\xd8ring")
+        self.assertEqual(self._read("圆环", "result", raw[0], "数字模型"), b"\xff\xd8ring")
         self.assertEqual(self._read("圆环", "raw", raw[0])[:2], b"\xff\xd8")
 
     def test_names_in_raw_and_result_match_exactly(self):
         self._run_and_wait(RING)
         self._run_and_wait(RING)
-        self.assertEqual(self._names("圆环", "raw"), self._names("圆环", "result"))
+        self.assertEqual(self._names("圆环", "raw"), self._names("圆环", "result", "圆环"))
+        self.assertEqual(self._names("圆环", "raw"), self._names("圆环", "result", "数字模型"))
         self.assertEqual(len(self._names("圆环", "raw")), 6)
 
     def test_qr_request_goes_to_erweima_with_display_overlay(self):
@@ -185,14 +197,16 @@ class CaptureDebugTests(unittest.TestCase):
         with self.assertLogs("capture_debug", level="WARNING"):
             self._run_and_wait(RING)
         self.assertEqual(len(self._names("圆环", "raw")), 3)
-        self.assertEqual(self._names("圆环", "result"), [])
+        self.assertEqual(self._names("圆环", "result", "圆环"), [])
+        self.assertEqual(self._names("圆环", "result", "数字模型"), [])
 
     def test_missing_frame_skips_pair(self):
         self.sessions["ring"].value = None
         with self.assertLogs("capture_debug", level="WARNING"):
             self._run_and_wait(RING)
         self.assertEqual(self._names("圆环", "raw"), [])
-        self.assertEqual(self._names("圆环", "result"), [])
+        self.assertEqual(self._names("圆环", "result", "圆环"), [])
+        self.assertEqual(self._names("圆环", "result", "数字模型"), [])
 
     def test_pipeline_switch_stops_burst(self):
         with patch.object(runtime_config, "CAPTURE_DEBUG_COUNT", 50):
