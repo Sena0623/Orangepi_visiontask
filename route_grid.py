@@ -13,7 +13,8 @@ MAP_SIZE_MM = 2400.0
 # 地图绘制的原点标记在右下角 (ORIGIN_X_MM, 0)，仅用于显示。
 ORIGIN_X_MM = MAP_SIZE_MM
 
-MANUAL_PLAN_ZONE = 2
+MANUAL_PLAN_ZONE = 2  # 默认启停区；路径规划页可切换为 1，并随 0x05 帧一起发送。
+START_ZONES = (1, 2)
 START_ZONE_NODE_IDS = {1: "C5-R5", 2: "C5-R1"}
 STATION_NODE_IDS = {
     "scan": "C5-R3",
@@ -41,10 +42,24 @@ def node_xy(node_id: str) -> tuple[float, float]:
     return AXIS_MM[col - 1], AXIS_MM[row - 1]
 
 
-def protected_node_ids(zone: int = MANUAL_PLAN_ZONE) -> frozenset[str]:
-    """站点格点和所选启停区接入格，不能设置障碍。"""
+def zone_for_node(node_id: str) -> int | None:
+    """启停区接入格对应的启停区编号（1 或 2）；其它格点返回 None。"""
 
-    return FIXED_STATION_NODE_IDS | {START_ZONE_NODE_IDS[zone]}
+    for zone, zone_node in START_ZONE_NODE_IDS.items():
+        if zone_node == node_id:
+            return zone
+    return None
+
+
+def protected_node_ids(zone: int = MANUAL_PLAN_ZONE) -> frozenset[str]:
+    """站点格点，以及两个启停区接入格，都不能设置障碍。
+
+    与 route_sim.geometry.protected_node_ids 和固件 route_node_is_protected 一致：
+    全局禁行与当前选哪个启停区无关，所以两个接入格都保护。zone 参数保留以便调用方不变。
+    """
+
+    del zone  # 保护集合与启停区无关（全局禁行）
+    return FIXED_STATION_NODE_IDS | frozenset(START_ZONE_NODE_IDS.values())
 
 
 def selectable_node_ids(zone: int = MANUAL_PLAN_ZONE) -> list[str]:

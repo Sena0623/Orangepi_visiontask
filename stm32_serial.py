@@ -142,13 +142,17 @@ def build_qr_packet(text):
     return FRAME_HEADER + bytes((runtime_config.STATE_QR, len(content))) + content + FRAME_TAIL
 
 
-def build_manual_plan_packet(cells):
-    """Path-planning obstacles: header, 0x05, count, [cell]*count, tail.
+def build_manual_plan_packet(cells, zone):
+    """Path-planning frame: header, 0x05, zone, count, [cell]*count, tail.
 
-    Each cell is a grid number 1..CELL_COUNT (route_grid.cell_number). Numbers must be
-    distinct and the count is limited to MANUAL_PLAN_MAX_OBSTACLES. Invalid input raises
-    before anything is written.
+    ``zone`` is the start zone (1 or 2), one byte, placed before the obstacle count so the
+    32-bit side validates it first. Each cell is a grid number 1..CELL_COUNT
+    (route_grid.cell_number); numbers must be distinct and the count is limited to
+    MANUAL_PLAN_MAX_OBSTACLES. Invalid input raises before anything is written.
     """
+    zone = int(zone)
+    if zone not in route_grid.START_ZONES:
+        raise ValueError("start zone must be 1 or 2, got %d" % zone)
     items = [int(number) for number in cells]
     if len(items) > runtime_config.MANUAL_PLAN_MAX_OBSTACLES:
         raise ValueError(
@@ -160,7 +164,7 @@ def build_manual_plan_packet(cells):
     for number in items:
         if not 1 <= number <= route_grid.CELL_COUNT:
             raise ValueError("cell number outside 1..%d: %d" % (route_grid.CELL_COUNT, number))
-    packet = bytearray(FRAME_HEADER + bytes((runtime_config.STATE_MANUAL_PLAN, len(items))))
+    packet = bytearray(FRAME_HEADER + bytes((runtime_config.STATE_MANUAL_PLAN, zone, len(items))))
     packet += bytes(items)
     packet += FRAME_TAIL
     return bytes(packet)

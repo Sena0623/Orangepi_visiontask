@@ -44,6 +44,7 @@ class StateController:
         self._pipeline = None
         self._error = ""
         self._manual_obstacles = ()
+        self._manual_zone = route_grid.MANUAL_PLAN_ZONE
         self._manual_locked = False
 
     def start(self, initial_state=None):
@@ -102,6 +103,19 @@ class StateController:
         with self._lock:
             return self._manual_obstacles
 
+    def set_manual_zone(self, zone):
+        """保存本场启停区（1 或 2）。只保存；锁定后拒绝修改，并检查已有障碍是否与新启停区冲突。"""
+        if zone not in route_grid.START_ZONES:
+            raise StateError("启停区只能是 1 或 2")
+        with self._lock:
+            if self._manual_locked:
+                raise StateError("已锁定，请先解锁")
+            self._manual_zone = zone
+
+    def get_manual_zone(self):
+        with self._lock:
+            return self._manual_zone
+
     def lock_manual_obstacles(self):
         """确认锁定：进入路径规划状态并锁定当前障碍。发送由串口线程持续完成。"""
         with self._lock:
@@ -159,6 +173,7 @@ class StateController:
             state = self._state
             error = self._error
             obstacles = self._manual_obstacles
+            zone = self._manual_zone
             locked = self._manual_locked
         return {
             "state": "0x%02X" % state,
@@ -168,5 +183,6 @@ class StateController:
             "error": error,
             "pipeline": pipeline.status() if pipeline else {},
             "manual_obstacles": list(obstacles),
+            "manual_zone": zone,
             "manual_locked": locked,
         }

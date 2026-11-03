@@ -29,6 +29,7 @@ _STATION = QColor("#ffd166")
 _START = QColor("#2ec4c7")
 _ORIGIN = QColor("#58a6ff")
 _STATION_LABELS = {
+    "C5-R5": "启停区1",
     "C5-R1": "启停区2",
     "C5-R3": "扫码",
     "C1-R3": "暂存",
@@ -44,6 +45,7 @@ class GridMapWidget(QWidget):
         super().__init__(parent)
         self._on_tap = on_tap
         self.obstacles: tuple[str, ...] = ()
+        self.zone = route_grid.MANUAL_PLAN_ZONE
         self.editable = True
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
@@ -102,10 +104,12 @@ class GridMapWidget(QWidget):
         painter.setFont(font)
         for node_id in route_grid.node_ids():
             centre = self._to_screen(*route_grid.node_xy(node_id))
-            if node_id == route_grid.START_ZONE_NODE_IDS[route_grid.MANUAL_PLAN_ZONE]:
-                painter.setPen(QPen(_START, 2))
+            zone = route_grid.zone_for_node(node_id)
+            if zone is not None:
+                selected = zone == self.zone
+                painter.setPen(QPen(_START if selected else _NODE, 3 if selected else 1))
                 painter.setBrush(Qt.BrushStyle.NoBrush)
-                painter.drawEllipse(centre, 11, 11)
+                painter.drawEllipse(centre, 13 if selected else 11, 13 if selected else 11)
             painter.setPen(QPen(_NODE, 1))
             painter.setBrush(_NODE)
             painter.drawEllipse(centre, 3, 3)
@@ -147,7 +151,7 @@ class PlanPage(QWidget):
     def _build_ui(self):
         self._count_label = QLabel(objectName="status")
         self._zone_label = QLabel(
-            f"启停区 {route_grid.MANUAL_PLAN_ZONE}（固定，不单独发送）", objectName="status"
+            f"启停区 {route_grid.MANUAL_PLAN_ZONE}（点击图上的启停区圆圈切换）", objectName="status"
         )
         self._status = QLabel(objectName="status")
         self._status.setWordWrap(True)
@@ -208,6 +212,10 @@ class PlanPage(QWidget):
         return self._controller.get_manual_obstacles()
 
     def _tap(self, node_id: str):
+        zone = route_grid.zone_for_node(node_id)
+        if zone is not None:
+            self._select_zone(zone)
+            return
         if node_id in route_grid.protected_node_ids():
             self._message = f"{node_id} 是站点或接入格，不能设置障碍"
             self.refresh(self._controller.status())
@@ -224,6 +232,16 @@ class PlanPage(QWidget):
             new = current + (node_id,)
             message = f"已设置 {node_id}"
         self._apply(new, message, keep_history=True)
+
+    def _select_zone(self, zone: int):
+        """点击启停区接入格：保存为本场启停区。锁定时拒绝。不改障碍。"""
+        try:
+            self._controller.set_manual_zone(zone)
+        except StateError as exc:
+            self._message = str(exc)
+        else:
+            self._message = f"已选择启停区 {zone}（随确认锁定一起发送）"
+        self.refresh(self._controller.status())
 
     def _undo(self):
         if self._history and self._apply(self._history[-1], "已撤销上一次障碍修改", keep_history=False):
@@ -254,7 +272,8 @@ class PlanPage(QWidget):
         except StateError as exc:
             self._message = str(exc)
         else:
-            self._message = f"已锁定，持续发送 {len(self._current())} 个障碍（10 次/秒）"
+            zone = self._controller.get_manual_zone()
+            self._message = f"已锁定启停区 {zone}，持续发送 {len(self._current())} 个障碍（10 次/秒）"
         self.refresh(self._controller.status())
 
     def _unlock(self):
@@ -266,9 +285,14 @@ class PlanPage(QWidget):
         """按控制器状态刷新。锁定时禁止编辑；错误优先于普通提示显示。"""
         locked = bool(status.get("manual_locked"))
         obstacles = tuple(status.get("manual_obstacles", ()))
+        zone = int(status.get("manual_zone", route_grid.MANUAL_PLAN_ZONE))
         self._map.obstacles = obstacles
+        self._map.zone = zone
         self._map.editable = not locked
         self._map.update()
+        self._zone_label.setText(
+            f"启停区：{zone}" + ("（已锁定）" if locked else "（点击图上启停区圆圈切换）")
+        )
         self._count_label.setText(
             f"障碍：{len(obstacles)} / {runtime_config.MANUAL_PLAN_MAX_OBSTACLES}"
             + ("（已锁定）" if locked else "")

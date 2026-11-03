@@ -202,11 +202,11 @@ class SerialWorker(threading.Thread):
             return
         cells = route_grid.wire_cells(status.get("manual_obstacles", ()))
         try:
-            packet = stm32_serial.build_manual_plan_packet(cells)
+            packet = stm32_serial.build_manual_plan_packet(cells, status.get("manual_zone", route_grid.MANUAL_PLAN_ZONE))
         except ValueError as exc:
             self._report(exc)
             return
-        self._run_logger.event("回包 0x05 %d 个障碍" % len(cells))
+        self._run_logger.event("回包 0x05 启停区%s %d 个障碍" % (status.get("manual_zone"), len(cells)))
         self._send(packet)
 
     def _capture_after_reply(self, task):
@@ -306,7 +306,8 @@ class SerialWorker(threading.Thread):
         self._last_manual_send = now
         try:
             packet = stm32_serial.build_manual_plan_packet(
-                route_grid.wire_cells(status.get("manual_obstacles", ()))
+                route_grid.wire_cells(status.get("manual_obstacles", ())),
+                status.get("manual_zone", route_grid.MANUAL_PLAN_ZONE),
             )
         except ValueError as exc:
             self._report(exc)

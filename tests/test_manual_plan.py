@@ -37,11 +37,13 @@ class FakeLockedController:
 
 
 class RouteGridTests(unittest.TestCase):
-    def test_grid_has_21_nodes_and_16_selectable_for_zone2(self):
+    def test_grid_has_21_nodes_and_15_selectable_with_both_entries_protected(self):
+        # 两个启停区接入格都受保护（全局禁行），可设障碍的格点为 21 - 6 = 15。
         self.assertEqual(len(route_grid.node_ids()), 21)
         selectable = route_grid.selectable_node_ids(2)
-        self.assertEqual(len(selectable), 16)
+        self.assertEqual(len(selectable), 15)
         self.assertNotIn("C5-R1", selectable)
+        self.assertNotIn("C5-R5", selectable)
         self.assertNotIn("C3-R1", selectable)
         self.assertIn("C3-R3", selectable)
 
@@ -70,37 +72,111 @@ class RouteGridTests(unittest.TestCase):
         self.assertEqual(route_grid.wire_cells(["C3-R3", "C4-R5", "C1-R1"]), [11, 20, 1])
 
 
+class StartZoneTapTests(unittest.TestCase):
+    """点击启停区接入格选择启停区；点击其它受保护格仍不设障碍。"""
+
+    def test_access_nodes_map_to_their_zone_and_other_nodes_do_not(self):
+        self.assertEqual(route_grid.zone_for_node("C5-R5"), 1)
+        self.assertEqual(route_grid.zone_for_node("C5-R1"), 2)
+        self.assertIsNone(route_grid.zone_for_node("C3-R3"))
+        self.assertIsNone(route_grid.zone_for_node("C3-R5"))
+
+    def test_tap_logic_selects_zone_without_setting_obstacle(self):
+        # 与 PlanPage._tap 相同的顺序：先看是否为启停区接入格，再看是否受保护。
+        controller = state_machine.StateController()
+        for node_id, expected_zone in (("C5-R5", 1), ("C5-R1", 2)):
+            zone = route_grid.zone_for_node(node_id)
+            self.assertEqual(zone, expected_zone)
+            controller.set_manual_zone(zone)
+            self.assertEqual(controller.get_manual_zone(), expected_zone)
+            self.assertEqual(controller.get_manual_obstacles(), ())
+
+
 class ManualPlanFrameTests(unittest.TestCase):
-    def test_zero_obstacles_frame_has_header_count_and_tail(self):
-        self.assertEqual(uart.build_manual_plan_packet([]), bytes.fromhex("aa55050055aa"))
+    """0x05 帧：AA 55 | 05 | zone | count | cell*count | 55 AA。zone 在 count 之前。"""
+
+    def test_zero_obstacles_frame_has_header_zone_count_and_tail(self):
+        self.assertEqual(uart.build_manual_plan_packet([], 2), bytes.fromhex("aa5505" "02" "00" "55aa"))
+
+    def test_zone_byte_is_before_count_and_carries_1_or_2(self):
+        self.assertEqual(uart.build_manual_plan_packet([], 1), bytes.fromhex("aa5505" "01" "00" "55aa"))
+        self.assertEqual(uart.build_manual_plan_packet([], 2), bytes.fromhex("aa5505" "02" "00" "55aa"))
 
     def test_one_obstacle_is_a_single_cell_byte(self):
-        packet = uart.build_manual_plan_packet(route_grid.wire_cells(["C2-R1"]))
-        self.assertEqual(packet, bytes.fromhex("aa550501" "02" "55aa"))
+        packet = uart.build_manual_plan_packet(route_grid.wire_cells(["C2-R1"]), 2)
+        self.assertEqual(packet, bytes.fromhex("aa5505" "02" "01" "02" "55aa"))
 
     def test_two_obstacles_frame(self):
-        packet = uart.build_manual_plan_packet([11, 1])
-        self.assertEqual(packet, bytes.fromhex("aa550502" "0b01" "55aa"))
+        packet = uart.build_manual_plan_packet([11, 1], 1)
+        self.assertEqual(packet, bytes.fromhex("aa5505" "01" "02" "0b01" "55aa"))
 
-    def test_sixteen_obstacles_frame_length(self):
-        cells = route_grid.wire_cells(route_grid.selectable_node_ids(2))
+    def test_sixteen_obstacles_frame_length_and_zone_position(self):
+        # 16 个不同的格子编号（都是合法编号，与可设障碍集合无关）。
+        cells = list(range(1, cfg.MANUAL_PLAN_MAX_OBSTACLES + 1))
         self.assertEqual(len(cells), 16)
-        packet = uart.build_manual_plan_packet(cells)
-        self.assertEqual(len(packet), 2 + 1 + 1 + 16 + 2)
+        packet = uart.build_manual_plan_packet(cells, 2)
+        self.assertEqual(len(packet), 2 + 1 + 1 + 1 + 16 + 2)
         self.assertEqual(packet[2], cfg.STATE_MANUAL_PLAN)
-        self.assertEqual(packet[3], 16)
-        self.assertEqual(list(packet[4:20]), cells)
+        self.assertEqual(packet[3], 2)          # 启停区
+        self.assertEqual(packet[4], 16)         # 障碍数
+        self.assertEqual(list(packet[5:21]), cells)
         self.assertEqual(packet[-2:], uart.FRAME_TAIL)
+
+    def test_invalid_zone_is_rejected_before_anything_is_written(self):
+        for zone in (0, 3, -1, 99):
+            with self.assertRaises(ValueError):
+                uart.build_manual_plan_packet([2], zone)
 
     def test_over_limit_duplicate_and_out_of_range_are_rejected(self):
         with self.assertRaises(ValueError):
-            uart.build_manual_plan_packet(list(range(1, cfg.MANUAL_PLAN_MAX_OBSTACLES + 2)))
+            uart.build_manual_plan_packet(list(range(1, cfg.MANUAL_PLAN_MAX_OBSTACLES + 2)), 2)
         with self.assertRaises(ValueError):
-            uart.build_manual_plan_packet([2, 2])
+            uart.build_manual_plan_packet([2, 2], 2)
         with self.assertRaises(ValueError):
-            uart.build_manual_plan_packet([0])
+            uart.build_manual_plan_packet([0], 2)
         with self.assertRaises(ValueError):
-            uart.build_manual_plan_packet([22])
+            uart.build_manual_plan_packet([22], 2)
+
+
+class StartZoneTests(unittest.TestCase):
+    """启停区选择：保存、锁定时不可改、非法值拒绝，并随状态返回。"""
+
+    def test_default_zone_is_2(self):
+        controller = state_machine.StateController()
+        self.assertEqual(controller.get_manual_zone(), 2)
+        self.assertEqual(controller.status()["manual_zone"], 2)
+
+    def test_zone_is_saved_and_reported_in_status(self):
+        controller = state_machine.StateController()
+        controller.set_manual_zone(1)
+        self.assertEqual(controller.get_manual_zone(), 1)
+        self.assertEqual(controller.status()["manual_zone"], 1)
+
+    def test_invalid_zone_is_rejected_and_keeps_previous_value(self):
+        controller = state_machine.StateController()
+        controller.set_manual_zone(1)
+        for zone in (0, 3, "1"):
+            with self.assertRaises(state_machine.StateError):
+                controller.set_manual_zone(zone)
+        self.assertEqual(controller.get_manual_zone(), 1)
+
+    def test_zone_cannot_change_while_locked_and_is_kept_by_lock(self):
+        controller = state_machine.StateController()
+        controller.set_manual_zone(1)
+        controller.lock_manual_obstacles()
+        with self.assertRaises(state_machine.StateError):
+            controller.set_manual_zone(2)
+        self.assertEqual(controller.get_manual_zone(), 1)
+        controller.unlock_manual_obstacles()
+        controller.set_manual_zone(2)
+        self.assertEqual(controller.get_manual_zone(), 2)
+
+    def test_both_access_nodes_are_protected_whatever_the_zone(self):
+        # 全局禁行：两个接入格都不能设障碍，与选哪个启停区无关。
+        for zone in (1, 2):
+            protected = route_grid.protected_node_ids(zone)
+            self.assertIn("C5-R1", protected)
+            self.assertIn("C5-R5", protected)
 
 
 class RequestFilterTests(unittest.TestCase):
@@ -303,7 +379,7 @@ class ManualPlanWorkerTests(unittest.TestCase):
     def test_locked_plan_sends_every_100_ms(self):
         controller = FakeLockedController(locked=True, obstacles=("C2-R1",))
         sent = self.run_steps(controller, [0.0, 0.05, 0.1, 0.15, 0.2])
-        self.assertEqual(sent, [bytes.fromhex("aa550501" "02" "55aa")] * 3)
+        self.assertEqual(sent, [bytes.fromhex("aa5505" "02" "01" "02" "55aa")] * 3)
 
     def test_unlock_stops_sending(self):
         controller = FakeLockedController(locked=True)
@@ -317,7 +393,7 @@ class ManualPlanWorkerTests(unittest.TestCase):
 
     def test_empty_locked_list_sends_count_zero(self):
         controller = FakeLockedController(locked=True, obstacles=())
-        self.assertEqual(self.run_steps(controller, [0.0]), [bytes.fromhex("aa55050055aa")])
+        self.assertEqual(self.run_steps(controller, [0.0]), [bytes.fromhex("aa5505" "02" "00" "55aa")])
 
 
 class PlanRequestTests(unittest.TestCase):
@@ -340,7 +416,7 @@ class PlanRequestTests(unittest.TestCase):
         worker.set_mode(serial_responder.REQUEST, scan_display=True)
         sent = []
         self.feed(worker, b"", sent)
-        self.assertEqual(sent, [bytes.fromhex("aa550501" "02" "55aa")])
+        self.assertEqual(sent, [bytes.fromhex("aa5505" "02" "01" "02" "55aa")])
         self.assertEqual(controller.state, cfg.STATE_RING)
 
     def test_unlocked_request_sends_nothing(self):
@@ -399,7 +475,7 @@ class ManualPlanStateTests(unittest.TestCase):
         for bad in (["C5-R1"], ["C3-R5"], ["C2-R1", "C2-R1"], ["C9-R9"], ["C2-R2"]):
             with self.subTest(bad=bad), self.assertRaises(state_machine.StateError):
                 self.controller.set_manual_obstacles(bad)
-        overlimit = route_grid.selectable_node_ids(2) + ["C1-R1"]
+        overlimit = route_grid.node_ids()[: cfg.MANUAL_PLAN_MAX_OBSTACLES + 1]  # 17 个不同格点，超过上限
         with self.assertRaises(state_machine.StateError):
             self.controller.set_manual_obstacles(overlimit)
         self.assertEqual(self.controller.get_manual_obstacles(), ())
