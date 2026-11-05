@@ -29,6 +29,12 @@ VISUAL_TASKS = (
     runtime_config.STATE_COLOR,
     runtime_config.STATE_COLOR_YOLO,
 )
+# 0x03/0x04 仍是 5 字节目标项；0x01 使用 build_ring_packet 的 6 字节目标项（含 class）。
+COLOR_VISUAL_TASKS = (
+    runtime_config.STATE_COLOR,
+    runtime_config.STATE_COLOR_YOLO,
+)
+RING_CLASS = 0  # 圆环目标的 class；数字模型结果使用 1..3（标签值）
 
 _serial = None
 _serial_lock = threading.Lock()
@@ -113,20 +119,47 @@ def _delay_ms(captured_at_ns):
 
 
 def build_targets_packet(task, targets, captured_at_ns):
-    """Visual result: header, task, count, [id, x, y]*, delay_ms, tail.
+    """Colour result (0x03/0x04): header, task, count, [id, x, y]*, delay_ms, tail.
 
     Coordinates are signed int16 pixel offsets; all integers are little-endian.
     ``delay_ms`` is the time from frame capture to packet construction.
+    0x01 must use build_ring_packet instead.
     """
     task = int(task)
-    if task not in VISUAL_TASKS:
-        raise ValueError("visual task must be 0x01, 0x03 or 0x04")
+    if task not in COLOR_VISUAL_TASKS:
+        raise ValueError("colour visual task must be 0x03 or 0x04")
     items = list(targets)[:MAX_COUNT]
     packet = bytearray(FRAME_HEADER + bytes((task, len(items))))
     for item_id, x_px, y_px in items:
         if not 0 <= int(item_id) <= 255:
             raise ValueError("object id must fit in one byte")
         packet += struct.pack("<Bhh", int(item_id), _clamp_int16(x_px), _clamp_int16(y_px))
+    packet += struct.pack("<H", _delay_ms(captured_at_ns))
+    packet += FRAME_TAIL
+    return bytes(packet)
+
+
+def build_ring_packet(ring_targets, model_targets, captured_at_ns):
+    """Ring result (0x01): header, 0x01, count, [id, x, y, class]*, delay_ms, tail.
+
+    ``ring_targets`` are (id, x, y) with class 0. ``model_targets`` are (x, y, class) from the
+    digit model with class 1..3; they get ids continuing after the ring items (N+1, N+2, ...)
+    so ids stay unique in one packet. Count is capped at MAX_COUNT: every ring item is kept
+    first, then as many model items as still fit.
+    """
+    ring_items = [(int(item_id), x_px, y_px, RING_CLASS) for item_id, x_px, y_px in list(ring_targets)[:MAX_COUNT]]
+    room = MAX_COUNT - len(ring_items)
+    model_items = []
+    for index, (x_px, y_px, class_id) in enumerate(list(model_targets)[:room], len(ring_items) + 1):
+        if not 1 <= int(class_id) <= 255:
+            raise ValueError("model class must be 1..255, got %r" % (class_id,))
+        model_items.append((index, x_px, y_px, int(class_id)))
+    items = ring_items + model_items
+    packet = bytearray(FRAME_HEADER + bytes((runtime_config.STATE_RING, len(items))))
+    for item_id, x_px, y_px, class_id in items:
+        if not 0 <= item_id <= 255:
+            raise ValueError("object id must fit in one byte")
+        packet += struct.pack("<BhhB", item_id, _clamp_int16(x_px), _clamp_int16(y_px), class_id)
     packet += struct.pack("<H", _delay_ms(captured_at_ns))
     packet += FRAME_TAIL
     return bytes(packet)

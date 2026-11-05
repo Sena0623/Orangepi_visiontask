@@ -25,6 +25,8 @@ class RingPipeline:
         self._raw_overlay_jpeg = None
         self._raw_overlay_lock = threading.Lock()
         self.serial_output = SerialOutput()
+        # 数字模型结果与圆环结果异步发布；回包时各取最新一份，圆环 seq 仍是唯一的等待条件。
+        self.model_output = SerialOutput()
 
     def start(self):
         try:
@@ -96,12 +98,22 @@ class RingPipeline:
             "detection": detection,
         }, elapsed_ms
 
-    def _render_yolo(self, frame, _captured_at_ns):
+    def _render_yolo(self, frame, captured_at_ns):
         started = time.perf_counter()
         canvas, detections, _ = self.yolo_model.process(frame)
+        self._publish_models(detections, frame.shape, captured_at_ns)
 
         elapsed_ms = (time.perf_counter() - started) * 1000.0
         return canvas, {"detections": len(detections)}, elapsed_ms
+
+    def _publish_models(self, detections, frame_shape, captured_at_ns):
+        """Box centres as pixel offsets with class = digit label (1..3); empty list clears old results."""
+        class_names = self.yolo_model.class_names
+        targets = []
+        for x1, y1, x2, y2, _conf, cls_id in detections:
+            center = ((x1 + x2) / 2.0, (y1 + y2) / 2.0)
+            targets.append((*target_offset(center, frame_shape), int(class_names[cls_id])))
+        self.model_output.publish(targets, captured_at_ns=captured_at_ns)
 
     def raw_jpeg(self):
         with self._raw_overlay_lock:
@@ -120,7 +132,10 @@ class RingPipeline:
         return self.yolo_view.get_jpeg() if self.yolo_view else None
 
     def serial_result(self):
-        return self.serial_output.snapshot()
+        """Ring snapshot (drives the request wait) plus the latest digit-model targets as ``models``."""
+        ring = self.serial_output.snapshot()
+        models = self.model_output.snapshot()
+        return {**ring, "models": models["targets"], "models_captured_at_ns": models["captured_at_ns"]}
 
     def status(self):
         return {

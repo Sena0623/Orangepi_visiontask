@@ -100,6 +100,19 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(published['targets'], [(1, 20, 20), (2, -60, 70)])
         self.assertEqual(published['captured_at_ns'], 123)
 
+    def test_digit_model_boxes_publish_centers_with_label_class(self):
+        pipeline = ring_pipeline.RingPipeline()
+        frame = np.zeros((240, 320, 3), np.uint8)
+        fake_model = SimpleNamespace(
+            class_names=("1", "2", "3"),
+            process=lambda _frame: (frame, [(100, 50, 140, 90, 0.9, 1), (200, 150, 220, 170, 0.5, 2)], 1.0),
+        )
+        pipeline.yolo_model = fake_model
+        pipeline._render_yolo(frame, 456)
+        self.assertEqual(pipeline.serial_result()['models'], [(-40, 50, 2), (50, -40, 3)])
+        self.assertEqual(pipeline.serial_result()['models_captured_at_ns'], 456)
+        self.assertEqual(pipeline.serial_result()['targets'], [])
+
     def test_no_circle_publishes_empty_result_with_new_sequence(self):
         pipeline = ring_pipeline.RingPipeline()
         frame = np.zeros((240, 320, 3), np.uint8)
@@ -117,7 +130,7 @@ class PipelineTests(unittest.TestCase):
             _, extra, _ = pipeline._render_contour(frame, 123)
             process.assert_called_once_with(frame)
             self.assertIs(extra['detection'], result)
-            pipeline.yolo_model = SimpleNamespace(process=lambda f: (f, [], 0.0))
+            pipeline.yolo_model = SimpleNamespace(class_names=("1", "2", "3"), process=lambda f: (f, [], 0.0))
             pipeline._render_yolo(frame, 123)
             self.assertEqual(process.call_count, 1)
         self.assertEqual(pipeline.serial_result()['seq'], 1)
@@ -356,32 +369,67 @@ class SerialTests(unittest.TestCase):
 
     def test_targets_packet_layout_and_clamp(self):
         with patch.object(uart.time, 'monotonic_ns', return_value=1_000_000_000):
-            packet = uart.build_targets_packet(1, [(1, 20, -20), (6, -40000, 40000)], 1_000_000_000)
-        self.assertEqual(packet, bytes.fromhex("aa550102011400ecff060080ff7f" + "0000" + "55aa"))
+            packet = uart.build_targets_packet(4, [(1, 20, -20), (6, -40000, 40000)], 1_000_000_000)
+        self.assertEqual(packet, bytes.fromhex("aa550402" + "011400ecff" + "060080ff7f" + "0000" + "55aa"))
+
+    def test_ring_packet_layout_class_and_model_ids(self):
+        with patch.object(uart.time, 'monotonic_ns', return_value=1_000_000_000):
+            packet = uart.build_ring_packet(
+                [(1, 20, -20), (2, -40000, 40000)], [(-60, 70, 2), (0, 0, 3)], 1_000_000_000)
+        self.assertEqual(packet, bytes.fromhex(
+            "aa5501" "04"
+            "01" "1400" "ecff" "00"
+            "02" "0080" "ff7f" "00"
+            "03" "c4ff" "4600" "02"
+            "04" "0000" "0000" "03"
+            "0000" "55aa"))
+
+    def test_ring_packet_without_models_has_only_class_zero(self):
+        with patch.object(uart.time, 'monotonic_ns', return_value=1_000_000_000):
+            packet = uart.build_ring_packet([(1, 0, 0)], [], 1_000_000_000)
+        self.assertEqual(packet, bytes.fromhex("aa550101" + "01" + "0000" + "0000" + "00" + "0000" + "55aa"))
+
+    def test_ring_packet_keeps_ring_items_first_when_count_is_capped(self):
+        ring = [(index, 0, 0) for index in range(1, 251)]
+        models = [(0, 0, 1 + index % 3) for index in range(10)]
+        packet = uart.build_ring_packet(ring, models, 1_000_000_000)
+        self.assertEqual(packet[3], 255)
+        self.assertEqual(len(packet), 8 + 6 * 255)
+        self.assertEqual(packet[4 + 249 * 6], 250)
+        self.assertEqual(packet[4 + 250 * 6], 251)
+        self.assertEqual(packet[4 + 254 * 6 + 5], 1 + 4 % 3)
+
+    def test_ring_packet_rejects_bad_class_and_ids(self):
+        with self.assertRaises(ValueError):
+            uart.build_ring_packet([], [(0, 0, 0)], 1)
+        with self.assertRaises(ValueError):
+            uart.build_ring_packet([(256, 0, 0)], [], 1)
 
     def test_empty_targets_packet_has_zero_count_and_no_items(self):
         with patch.object(uart.time, 'monotonic_ns', return_value=1_000_000_000):
             packet = uart.build_targets_packet(3, [], 1_000_000_000)
         self.assertEqual(packet, bytes.fromhex("aa550300" + "0000" + "55aa"))
 
-    def test_visual_packet_rejects_qr_and_bad_ids(self):
+    def test_visual_packet_rejects_qr_ring_and_bad_ids(self):
         with self.assertRaises(ValueError):
             uart.build_targets_packet(2, [], 1)
         with self.assertRaises(ValueError):
-            uart.build_targets_packet(1, [(256, 0, 0)], 1)
+            uart.build_targets_packet(1, [], 1)
+        with self.assertRaises(ValueError):
+            uart.build_targets_packet(3, [(256, 0, 0)], 1)
 
     def test_delay_field_and_saturation(self):
         with patch.object(uart.time, 'monotonic_ns', return_value=1_987_654_321):
-            packet = uart.build_targets_packet(1, [], 1_234_567_890)
+            packet = uart.build_ring_packet([], [], 1_234_567_890)
             self.assertEqual(int.from_bytes(packet[-4:-2], 'little'), 753)
         with patch.object(uart.time, 'monotonic_ns', return_value=70_000_000_000):
-            packet = uart.build_targets_packet(1, [], 0)
+            packet = uart.build_ring_packet([], [], 0)
             self.assertEqual(int.from_bytes(packet[-4:-2], 'little'), 65535)
 
     def test_count_is_capped_at_one_byte(self):
-        packet = uart.build_targets_packet(1, [(1, 0, 0)] * 300, 1_000_000_000)
+        packet = uart.build_ring_packet([(1, 0, 0)] * 300, [], 1_000_000_000)
         self.assertEqual(packet[3], 255)
-        self.assertEqual(len(packet), 8 + 5 * 255)
+        self.assertEqual(len(packet), 8 + 6 * 255)
 
     def test_qr_packet_text_empty_and_long(self):
         self.assertEqual(uart.build_qr_packet("HELLO"), bytes.fromhex("aa55020548454c4c4f55aa"))
@@ -458,8 +506,8 @@ class SerialWorkerTests(unittest.TestCase):
         worker.step()
         self.assertEqual(controller.calls, [cfg.STATE_RING])
         self.assertEqual(len(self.sent), 1)
-        self.assertEqual(self.sent[0][:9], bytes.fromhex("aa5501010114001400"))
-        self.assertEqual(len(self.sent[0]), 13)
+        self.assertEqual(self.sent[0][:10], bytes.fromhex("aa550101011400140000"))
+        self.assertEqual(len(self.sent[0]), 14)
         self.assertEqual(self.sent[0][-2:], b"\x55\xaa")
 
     def test_request_timeout_replies_with_zero_targets(self):
@@ -508,6 +556,18 @@ class SerialWorkerTests(unittest.TestCase):
         worker.step()
         self.assertEqual(len(self.sent), 2)
         self.assertEqual(self.sent[1][:4], bytes.fromhex("aa550400"))
+
+    def test_ring_reply_carries_digit_model_results_with_class(self):
+        pipeline = FakeSerialPipeline(targets=[(1, 20, 20)])
+        ring_result = pipeline.serial_result
+        pipeline.serial_result = lambda: {**ring_result(), "models": [(-40, 50, 2)]}
+        controller = FakeSerialController(pipeline)
+        worker = serial_responder.SerialWorker(controller)
+        self.request(cfg.STATE_RING)
+        worker.step()
+        self.assertEqual(self.sent[0][:4], bytes.fromhex("aa550102"))
+        self.assertEqual(self.sent[0][4:10], bytes.fromhex("01" "1400" "1400" "00"))
+        self.assertEqual(self.sent[0][10:16], bytes.fromhex("02" "d8ff" "3200" "02"))
 
     def test_bytes_received_outside_request_mode_are_discarded(self):
         controller = FakeSerialController(FakeSerialPipeline(advance=False))
@@ -666,7 +726,7 @@ class FrameTimestampViewTests(unittest.TestCase):
     def test_every_pipeline_callback_accepts_frame_timestamp(self):
         frame = np.zeros((240, 320, 3), np.uint8)
         ring = ring_pipeline.RingPipeline()
-        ring.yolo_model = SimpleNamespace(process=lambda f: (f, [], 0.0))
+        ring.yolo_model = SimpleNamespace(class_names=("1", "2", "3"), process=lambda f: (f, [], 0.0))
         qr = qr_pipeline.QRPipeline()
         color = color_pipeline.ColorPipeline()
         color_yolo = color_yolo_pipeline.ColorYoloPipeline()

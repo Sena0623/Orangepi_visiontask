@@ -11,6 +11,7 @@ from camera import device_has_frame
 import route_grid
 import run_logger
 import runtime_config
+import scan_order
 import stm32_serial
 import system_config
 
@@ -36,11 +37,20 @@ def describe_visual_reply(task, result, packet):
     if task not in stm32_serial.VISUAL_TASKS:
         return "回包 0x%02X bytes=%d" % (task, len(packet))
     count = packet[3]
-    targets = [struct.unpack_from("<Bhh", packet, 4 + index * 5) for index in range(count)]
-    delay_ms = struct.unpack_from("<H", packet, 4 + count * 5)[0]
-    details = ";".join("%d:%d:%d" % item for item in targets) or "-"
-    return "回包 0x%02X %d 个目标 seq=%d delay_ms=%d targets=%s" % (
-        task, count, 0 if result is None else result["seq"], delay_ms, details)
+    if task == runtime_config.STATE_RING:
+        # 圆环项为 id/x/y/class 共 6 字节；class 0 为圆环，1..3 为数字模型。
+        item_format, item_size = "<BhhB", 6
+        rings = sum(1 for index in range(count) if packet[4 + index * item_size + 5] == stm32_serial.RING_CLASS)
+    else:
+        item_format, item_size = "<Bhh", 5
+    targets = [struct.unpack_from(item_format, packet, 4 + index * item_size) for index in range(count)]
+    delay_ms = struct.unpack_from("<H", packet, 4 + count * item_size)[0]
+    details = ";".join(":".join(str(value) for value in item) for item in targets) or "-"
+    seq = 0 if result is None else result["seq"]
+    if task == runtime_config.STATE_RING:
+        return "回包 0x%02X %d 个圆环 %d 个模型 seq=%d delay_ms=%d targets=%s" % (
+            task, rings, count - rings, seq, delay_ms, details)
+    return "回包 0x%02X %d 个目标 seq=%d delay_ms=%d targets=%s" % (task, count, seq, delay_ms, details)
 
 
 class SerialWorker(threading.Thread):
@@ -53,6 +63,8 @@ class SerialWorker(threading.Thread):
     ``scan_display`` set, a 0x02 request runs one scan window (SCANNER_WINDOW_S): the QR
     camera and the UART2 scanner are read together, and the reply and the white screen
     both use choose_scan_text(scanner, camera).
+    In that white-screen mode, a valid order holding only blue or only light blue makes
+    the 0x03/0x04 replies use that one object id for both colours (see scan_order).
     REQUEST also answers 0x05 (path planning) with the locked obstacle list once; the
     state is not changed, and nothing is sent while the obstacles are unlocked.
     CONTINUOUS: the currently selected pipeline's results are sent whenever a
@@ -80,6 +92,8 @@ class SerialWorker(threading.Thread):
         self._request_seq = 0
         self._last_request_text = ""
         self._task_code_shown = False
+        # 白屏订单的蓝/浅蓝回包编号；None 表示不映射。与 _scan_lock 一起读写。
+        self._blue_remap = None
         self._active_mode = None
         self._running = True
         self._buffer = bytearray()
@@ -116,6 +130,7 @@ class SerialWorker(threading.Thread):
             self._last_scan_text = ""
             self._last_request_text = ""
             self._task_code_shown = False
+            self._blue_remap = None
 
     def set_mode(self, mode, request_tasks=None, scan_display=False):
         """Takes effect on the worker thread's next step; buffered bytes are dropped there.
@@ -191,9 +206,16 @@ class SerialWorker(threading.Thread):
             result = self._wait_for_new_result(self.controller.get_pipeline())
         except Exception as exc:
             self._report(exc)
-        packet = self._packet(task, result)
+        packet = self._packet(task, result, self._color_remap())
         self._run_logger.event(describe_visual_reply(task, result, packet))
         self._send(packet)
+
+    def _color_remap(self):
+        """白屏模式下当前订单的蓝/浅蓝编号映射；调试请求与连续发送不映射。"""
+        if not self._scan_display:
+            return None
+        with self._scan_lock:
+            return self._blue_remap
 
     def _answer_plan(self):
         """0x05 请求：不切换识别状态，只回一次当前锁定的障碍；未锁定时不回包，32 位端超时按无障碍。"""
@@ -264,10 +286,18 @@ class SerialWorker(threading.Thread):
             time.sleep(RESULT_POLL_S)
         text = choose_scan_text(scanner_text, camera_text)
         if text:
+            # 与 STM32 的 ParseOrder 使用同一规则；不合法的文本不改变已有映射。
+            order = scan_order.parse_order(text)
+            remap = None if order is None else scan_order.blue_remap_target(order)
             with self._scan_lock:
                 self._event_seq += 1
                 self._scan_seq = self._event_seq
                 self._last_scan_text = text
+                if order is not None:
+                    self._blue_remap = remap
+            if order is not None:
+                self._run_logger.event(
+                    "订单 %s 蓝/浅蓝 %s" % (text, "统一为 %d" % remap if remap is not None else "不映射"))
         self._send(stm32_serial.build_qr_packet(text))
         source = "scanner" if scanner_text else "camera" if camera_text else "none"
         self._run_logger.event("回包 0x02 来源=%s 耗时=%dms" % (source, round((time.monotonic() - started) * 1000)))
@@ -330,12 +360,20 @@ class SerialWorker(threading.Thread):
         self._send(packet)
 
     @staticmethod
-    def _packet(task, result):
+    def _packet(task, result, remap=None):
         if task == runtime_config.STATE_QR:
             return stm32_serial.build_qr_packet(result["text"] if result else "")
+        if task == runtime_config.STATE_RING:
+            if result is None:
+                return stm32_serial.build_ring_packet([], [], time.monotonic_ns())
+            return stm32_serial.build_ring_packet(
+                result["targets"], result.get("models", ()), result["captured_at_ns"])
         if result is None:
             return stm32_serial.build_targets_packet(task, [], time.monotonic_ns())
-        return stm32_serial.build_targets_packet(task, result["targets"], result["captured_at_ns"])
+        targets = result["targets"]
+        if task in (runtime_config.STATE_COLOR, runtime_config.STATE_COLOR_YOLO):
+            targets = scan_order.remap_targets(targets, remap)
+        return stm32_serial.build_targets_packet(task, targets, result["captured_at_ns"])
 
     def _send(self, packet):
         try:

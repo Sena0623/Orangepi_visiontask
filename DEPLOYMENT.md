@@ -155,7 +155,7 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest discover -s tests -v
 完整协议见 `README.md` 第五节，摘要如下：
 
 - 请求包：`AA 55 task 55 AA`，5 字节，由 STM32 发送；默认模式（扫码显示）只响应 `0x02`，调试「等待请求」模式响应 `0x01`–`0x04`；
-- 视觉回包：`AA 55 task count [id x y]×count delay 55 AA`，不定长，`count` 决定长度；
+- 视觉回包：0x03/0x04 为 `AA 55 task count [id x y]×count delay 55 AA`；0x01 为 `AA 55 01 count [id x y class]×count delay 55 AA`（每项 6 字节，`class` 圆环为 0、数字模型为 1–3），不定长，`count` 决定长度；
 - 二维码回包：`AA 55 02 len content 55 AA`，不定长，`len` 决定长度，未识别到时内容为 `0`；
 - 路径规划包（路径规划页确认锁定后，每 100 ms 一包）：`AA 55 05 zone count [cell]×count 55 AA`，`zone` 为启停区 1 或 2（1 字节，在 count 之前），`count` 为 0–16，`cell` 为 1 字节格子编号 1..21（行优先，R1→R5，C1→C5，去掉四个洞，编号表见 `README.md` 第五节）；
 - 坐标为小端 int16 像素偏移，延时为小端 uint16 毫秒。
