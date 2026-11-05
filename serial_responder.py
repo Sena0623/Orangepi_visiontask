@@ -89,9 +89,6 @@ class SerialWorker(threading.Thread):
         # 请求与扫码数据共用一个事件序号，谁后发生谁显示，避免计数不同步。
         self._event_seq = 0
         self._scan_seq = 0
-        self._request_seq = 0
-        self._last_request_text = ""
-        self._task_code_shown = False
         # 白屏订单的蓝/浅蓝回包编号；None 表示不映射。与 _scan_lock 一起读写。
         self._blue_remap = None
         self._active_mode = None
@@ -119,17 +116,13 @@ class SerialWorker(threading.Thread):
 
     @property
     def screen_text(self):
-        """白屏显示的文本：扫码结果与最近一次任务请求（临时调试）中较新的一个。"""
+        """白屏显示的文本：最近一次扫码结果。"""
         with self._scan_lock:
-            if self._request_seq > self._scan_seq:
-                return self._last_request_text
             return self._last_scan_text
 
     def clear_scan_text(self):
         with self._scan_lock:
             self._last_scan_text = ""
-            self._last_request_text = ""
-            self._task_code_shown = False
             self._blue_remap = None
 
     def set_mode(self, mode, request_tasks=None, scan_display=False):
@@ -171,14 +164,6 @@ class SerialWorker(threading.Thread):
             # 只回应最新一个请求；积压的旧请求直接丢弃，避免回包越来越滞后。
             if tasks:
                 self._run_logger.event("收到查询 " + " ".join("%02X" % task for task in tasks))
-                if self._scan_display:
-                    # 临时调试：任务码只显示一次（第一次收到请求时），之后白屏只显示扫码数据。
-                    with self._scan_lock:
-                        if not self._task_code_shown:
-                            self._task_code_shown = True
-                            self._event_seq += 1
-                            self._request_seq = self._event_seq
-                            self._last_request_text = "任务码 0x%02X" % tasks[-1]
                 self._answer(tasks[-1])
                 self._capture_after_reply(tasks[-1])
         elif mode == MANUAL:

@@ -304,13 +304,13 @@ class ScanRequestWorkerTests(unittest.TestCase):
         self.assertEqual(sent[-1], uart.build_qr_packet(""))
         self.assertEqual(worker.last_scan_text, "HELLO")
 
-    def test_task_code_is_shown_only_once_then_scan_data_stays(self):
+    def test_request_never_writes_task_code_to_screen(self):
         controller = FakeScanController({cfg.STATE_QR: "HELLO", cfg.STATE_RING: "ignored"})
         worker = serial_responder.SerialWorker(controller, mode=serial_responder.REQUEST)
         worker.set_mode(serial_responder.REQUEST, scan_display=True)
         sent = []
         self.feed(worker, self.REQUEST_RING, sent)
-        self.assertEqual(worker.screen_text, "任务码 0x01")
+        self.assertEqual(worker.screen_text, "")
         self.feed(worker, self.REQUEST_QR, sent)
         self.assertEqual(worker.screen_text, "HELLO")
         self.feed(worker, self.REQUEST_RING, sent)
@@ -344,13 +344,13 @@ class ScanRequestWorkerTests(unittest.TestCase):
         worker.set_mode(serial_responder.REQUEST, scan_display=True)
         sent = []
         self.feed(worker, self.REQUEST_QR, sent)
-        self.assertEqual(worker.screen_text, "任务码 0x02")
+        self.assertEqual(worker.screen_text, "")
         controller.pipeline.text = "615+123+156+312"
         self.feed(worker, self.REQUEST_QR, sent)
         self.assertEqual(sent[-1], uart.build_qr_packet("615+123+156+312"))
         self.assertEqual(worker.screen_text, "615+123+156+312")
 
-    def test_later_requests_do_not_show_task_code_again(self):
+    def test_later_requests_leave_scan_text_untouched(self):
         controller = FakeScanController({cfg.STATE_QR: "HELLO", cfg.STATE_RING: ""})
         worker = serial_responder.SerialWorker(controller, mode=serial_responder.REQUEST)
         worker.set_mode(serial_responder.REQUEST, scan_display=True)
